@@ -1,0 +1,31 @@
+\section{Summary of Achievements}
+
+This project successfully designed, implemented, and quantitatively validated \textbf{Intranet FaceID}, a self-hosted real-time 1:1 facial verification system tailored for campus and enterprise intranet access control. Key accomplishments span four integrated layers:
+
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Reproducible, Dependency-Light GPU AI Pipeline:} By re-implementing SCRFD-500M anchor decoding, NMS, 5-point LMEDS similarity alignment, and MobileFaceNet (\texttt{w600k\_mbf}) normalization purely in ONNX Runtime, OpenCV, and NumPy, we resolved native Windows C++ build blockers and reproduced the offline LFW benchmark exactly (\textbf{98.13\% TAR} at $\tau = 0.3372$, \textbf{99.33\% TAR} at $\text{FAR} \le 0.1\%$, EER $0.47\%$) while running $4.3\times$ faster on a laptop GPU (\textbf{19.2\,ms} mean latency, $44.85\text{ FPS}$ preliminary live loop).
+    \item \textbf{Multi-Angle Robustness Without Extra Models:} Our closed-form roll-invariant 5-landmark yaw estimator and Laplacian sharpness gate enable automated $K = 3$ multi-angle template capture at $-15^\circ$, $0^\circ$, and $+15^\circ$ with $\max$-cosine scoring, avoiding centroid score distortion while handling off-frontal door approaches smoothly.
+    \item \textbf{Privacy-Preserving Encrypted PostgreSQL~16 Storage (Option~A2):} Committing strictly to 1:1 verification allowed us to eliminate memory-heavy HNSW/FAISS indexes and resolve the cryptography--indexing conflict. Across 5,000 enrolled users (15,000 AES-256-GCM encrypted vectors bound via AAD), our memory-tuned PostgreSQL~16 container achieved \textbf{0.000000} cosine error, \textbf{0.0214\,ms} $p_{99}$ decryption overhead, \textbf{13.69\,ms} $p_{99}$ 1:1 latency at 10 concurrent doors (\texttt{async\_log}) with \textbf{0\%} lock errors, \textbf{48.86\,MB} disk footprint, and total system RAM well within the $500\text{ MB}$ ceiling. All 14 automated unit, ACID rollback, Right to Erasure, and Web API tests passed.
+    \item \textbf{Separated Operational Interfaces:} A zero-CDN FastAPI backend cleanly separates administrative enrollment and erasure (\texttt{/enroll}) from the streamlined 1:1 door verification terminal (\texttt{/verify}), maintaining identical unflipped-frame embedding parity with the native OpenCV prototype.
+\end{enumerate}
+
+\section{Limitations}
+
+An honest engineering appraisal highlights five current limitations that must be addressed before full campus production rollout:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{No Presentation Attack Detection (Liveness / Anti-Spoofing):} Because inference operates on single-frame RGB webcam feeds without anti-spoofing, high-resolution printed photographs or smartphone replays displaying an enrolled user's face can currently trigger false accepts.
+    \item \textbf{Incomplete Multi-Participant Webcam Campaign:} While offline LFW validation (6,000 pairs) and database concurrency benchmarks (5,000 users) are complete, live webcam testing currently contains only preliminary verification data; the full $\ge 20$-trial multi-condition campaign (\texttt{P01}--\texttt{P03} across dim light, $40/80/120\text{ cm}$, glasses, and head tilt) remains to be finalized and analyzed via \texttt{analyze\_eval.py}.
+    \item \textbf{Single-Host Simulated Concurrency:} Multi-door database concurrency (10 and 50 threads) was simulated via local thread pools against a local Docker host rather than measured across physical multi-terminal LAN switches.
+    \item \textbf{Unauthenticated Local Admin Portal and Plain HTTP:} In the current local prototype, \texttt{/enroll} and \texttt{/api/users/*} do not enforce administrator login tokens, and HTTP on \texttt{127.0.0.1} suffices only for local testing (remote intranet browsers require HTTPS/TLS to grant \texttt{getUserMedia} camera access).
+    \item \textbf{Local Key Management and Backup:} The AES-256 master key currently resides in a local \texttt{.env} file without centralized key rotation or scheduled disaster-recovery backups.
+\end{itemize}
+
+\section{Future Work (Phase 2 Roadmap)}
+
+Building directly on our modular \texttt{FaceRepository} contract and FastAPI backend, Phase~2 development will prioritize four concrete extensions:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Anti-Spoofing Integration:} Add a lightweight passive presentation attack detector (such as MiniFASNet ONNX) or active blink/yaw-challenge liveness check ahead of 1:1 verification, or integrate an IR/depth camera module at physical doors.
+    \item \textbf{Intranet Security Hardening:} Protect \texttt{/enroll} and all administrative CRUD endpoints with role-based JWT authentication (\texttt{admin} role), terminate internal TLS/HTTPS via Nginx or Caddy so multi-room kiosk browsers can access webcams securely over LAN, and migrate \texttt{FACEID\_AES\_KEY} to an on-premise secret manager (e.g., HashiCorp Vault) with periodic key rotation and encrypted \texttt{pg\_dump} backups.
+    \item \textbf{Empirical Multi-Vector vs.\ Centroid Field Study:} Complete the multi-participant webcam trial matrix across lighting, distance, and pose conditions to quantitatively compare $K = 3$ multi-angle $\max$-cosine against 5-frame centroid matching under real sensor domain shift.
+    \item \textbf{Hardware Door Controller Integration:} Connect \texttt{ACCEPT} verdicts from \texttt{/api/verify/frame} to an intranet relay/microcontroller (e.g., ESP32 over authenticated local MQTT/HTTP) to actuate electromagnetic door locks with fail-safe timeout logging.
+\end{enumerate}

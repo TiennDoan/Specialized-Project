@@ -1,0 +1,19 @@
+# Intranet FaceID - Task 1 (Python 3.13, Windows 11, NVIDIA driver >= 580 for CUDA 13)
+# Do NOT install the CPU "onnxruntime" package in the same environment.
+onnxruntime-gpu[cuda,cudnn]==1.32.0   # pulls CUDA 13 runtime, cuBLAS, cuFFT, cuDNN 9 (cu13) DLLs
+opencv-python==5.1.0.95
+numpy==2.5.5
+matplotlib==3.11.2                    # analyze_eval.py histogram only
+
+# Task 3 - PostgreSQL 16 storage (A2), AES-256-GCM encryption, testing & benchmark
+psycopg[binary,pool]>=3.3.0
+cryptography>=44.0.0
+python-dotenv>=1.0.0
+psutil>=6.0.0
+pytest>=8.0.0
+
+# Simple Web UI (separated /enroll and /verify flows)
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+httpx>=0.27.0

@@ -1,0 +1,178 @@
+\section{Development Environment and Technology Stack}
+
+All components were developed and verified on a Windows~11 laptop workstation equipped with an NVIDIA RTX~3050 Laptop GPU and Docker Desktop~29.6.2 (Compose~v5.3.1). Table~\ref{tab:tech_stack} summarizes the locked software stack defined in \texttt{requirements.txt} and \texttt{docker-compose.yml}. Note that \texttt{onnxruntime-gpu[cuda,cudnn]==1.32.0} bundles CUDA~13 and cuDNN~9 runtime DLLs directly inside the Python virtual environment (\texttt{.venv}), avoiding system-wide CUDA Toolkit conflicts; the CPU \texttt{onnxruntime} package must never be co-installed in the same environment.
+
+\begin{table}[H]
+\centering
+\caption{Locked Hardware and Software Technology Stack.}
+\label{tab:tech_stack}
+\renewcommand{\arraystretch}{1.18}
+\small
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Layer} & \textbf{Component / Version} & \textbf{Purpose} \\
+\midrule
+Runtime & Python 3.13.11 (\texttt{.venv}) & Core execution environment on Windows~11 \\
+AI Engine & \texttt{onnxruntime-gpu[cuda,cudnn] 1.32.0} & GPU-accelerated SCRFD-500M \& MobileFaceNet inference \\
+Vision & \texttt{opencv-python 5.1.0.95}, \texttt{numpy 2.5.5} & Letterbox, NMS, LMEDS alignment, Laplacian sharpness \\
+Database & Docker \texttt{postgres:16-alpine} & Memory-capped ($\le 256$\,MB) relational storage (A2) \\
+DB Driver & \texttt{psycopg[binary,pool] 3.3.10} & Pooled ACID transactions and bulk \texttt{COPY} benchmarking \\
+Cryptography & \texttt{cryptography 51.0.1} & Application-level AES-256-GCM authenticated encryption \\
+Web / API & \texttt{fastapi 0.166.0}, \texttt{uvicorn 0.56.0} & Separated \texttt{/enroll} and \texttt{/verify} portals \& REST API \\
+QA / Metrics & \texttt{pytest 9.2.0}, \texttt{psutil 7.2.2}, \texttt{matplotlib 3.11.2} & Automated ACID/API verification and report visualization \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Real-Time AI Inference and Quality Control}
+
+The inference engine resides in \texttt{webcam\_inference.py} (\texttt{FaceIDPipeline}) while pose and blur metrics are encapsulated in \texttt{face\_quality.py}. To preserve 100\% backward compatibility with the offline LFW validator (\texttt{validate\_lfw.py}), \texttt{extract\_embedding(img, kps)} retains its original signature returning only the unit 512-D vector, while a companion helper \texttt{extract\_embedding\_with\_quality(img, kps)} shares the same \texttt{align\_face()} crop to compute Laplacian sharpness and yaw angle with zero redundant neural inference. Listing~\ref{lst:yaw} shows the roll-invariant 5-landmark yaw estimator and pose-bin matcher.
+
+\begin{lstlisting}[language=Python, caption={Roll-invariant 5-landmark yaw estimation and 3-angle bin matching (\texttt{face\_quality.py}).}, label={lst:yaw}]
+TARGET_YAW_BINS = (-15, 0, 15)
+YAW_BIN_TOLERANCE_DEG = 6.0
+_YAW_GEOM_GAIN = 63.0 / 30.5  # Calibrated for 60-80 cm webcam distance
+
+def estimate_yaw_deg(kps: np.ndarray) -> float:
+    pts = np.asarray(kps, dtype=np.float64)
+    left_eye, right_eye, nose = pts[0], pts[1], pts[2]
+    eye_vec = right_eye - left_eye
+    eye_dist = float(np.linalg.norm(eye_vec))
+    if eye_dist < 1e-6:
+        return 0.0
+    u_eye = eye_vec / eye_dist
+    eye_mid = 0.5 * (left_eye + right_eye)
+    dx = float(np.dot(nose - eye_mid, u_eye))
+    return float(math.degrees(math.atan(_YAW_GEOM_GAIN * (dx / eye_dist))))
+
+def match_yaw_bin(yaw_deg: float, target_bins=TARGET_YAW_BINS,
+                  tolerance_deg: float = YAW_BIN_TOLERANCE_DEG) -> int | None:
+    best_bin, best_err = None, float("inf")
+    for b in target_bins:
+        err = abs(yaw_deg - float(b))
+        if err <= tolerance_deg and err < best_err:
+            best_bin, best_err = b, err
+    return best_bin
+\end{lstlisting}
+
+\section{PostgreSQL 16 Schema, Cryptographic Codec, and Repository}
+
+The database layer is modularized inside \texttt{storage/} so that both the FastAPI server and the OpenCV client interact exclusively through the abstract \texttt{FaceRepository} contract (\texttt{storage/base\_repo.py}).
+
+\paragraph{Schema Constraints.} Listing~\ref{lst:schema} illustrates the \texttt{face\_embeddings} DDL from \texttt{storage/schema\_pg.sql}, highlighting cascading deletion, the pose-bin partial unique index preventing duplicate active angles, and the 12-byte GCM nonce invariant enforced at the database level.
+
+\begin{lstlisting}[language=SQL, caption={PostgreSQL 16 \texttt{face\_embeddings} schema enforcing 3-angle uniqueness, cascading erasure, and 12-byte AES-GCM nonces (\texttt{storage/schema\_pg.sql}).}, label={lst:schema}]
+CREATE TABLE IF NOT EXISTS face_embeddings (
+    embedding_id     VARCHAR(36) PRIMARY KEY,
+    user_id          VARCHAR(32) NOT NULL
+                     REFERENCES users(user_id) ON DELETE CASCADE,
+    model_version    VARCHAR(64) NOT NULL
+                     REFERENCES model_registry(model_version),
+    embedding_type   VARCHAR(16) NOT NULL DEFAULT 'sample'
+                     CHECK (embedding_type IN ('sample', 'centroid')),
+    pose_bin         SMALLINT
+                     CHECK (pose_bin IS NULL OR pose_bin IN (-15, 0, 15)),
+    vector_format    VARCHAR(16) NOT NULL DEFAULT 'fp32'
+                     CHECK (vector_format IN ('fp32', 'fp16', 'int8')),
+    is_encrypted     BOOLEAN NOT NULL DEFAULT FALSE,
+    vector_data      BYTEA NOT NULL,
+    encryption_nonce BYTEA,
+    yaw_deg          REAL,
+    sharpness_score  REAL,
+    det_score        REAL,
+    face_size_px     INTEGER,
+    is_active        BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_encryption_nonce CHECK (
+        (is_encrypted = FALSE AND encryption_nonce IS NULL)
+        OR (is_encrypted = TRUE AND octet_length(encryption_nonce) = 12)
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_face_emb_lookup
+    ON face_embeddings (user_id, model_version, is_active);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_face_emb_active_pose
+    ON face_embeddings (user_id, model_version, pose_bin)
+    WHERE is_active = TRUE AND pose_bin IS NOT NULL;
+\end{lstlisting}
+
+\paragraph{Storage Gate and AAD-Bound AES-256-GCM Codec.} Every vector written to PostgreSQL passes through \texttt{storage\_gate()} and \texttt{encode\_vector()} in \texttt{storage/vector\_codec.py} (Listing~\ref{lst:codec}). Plaintext bytes are serialized in little-endian \texttt{fp32} ($2{,}048\text{ B}$), \texttt{fp16} ($1{,}024\text{ B}$), or min--max quantized \texttt{int8} ($8\text{ B}$ header $+ 512\text{ B} = 520\text{ B}$), then authenticated and encrypted with a fresh 96-bit OS-random nonce and Associated Authenticated Data \texttt{user\_id|model\_version|embedding\_id}.
+
+\begin{lstlisting}[language=Python, caption={Storage Gate invariant check and AAD-bound AES-256-GCM encoding (\texttt{storage/vector\_codec.py}).}, label={lst:codec}]
+def storage_gate(vec: np.ndarray, dim: int = 512) -> np.ndarray:
+    arr = np.asarray(vec, dtype=np.float32)
+    if arr.shape != (dim,):
+        raise ValueError(f"Expected shape ({dim},), got {arr.shape}.")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Vector contains NaN or Inf.")
+    norm = float(np.linalg.norm(arr))
+    if abs(norm - 1.0) >= 1e-5:
+        raise ValueError(f"Vector not L2-normalized (norm={norm:.6f}).")
+    return arr
+
+def encode_vector(vec, vector_format="fp32", aes_key=None, aad=None, dim=512):
+    arr = storage_gate(vec, dim=dim)
+    raw = _pack_raw(arr, vector_format)
+    if aes_key is None:
+        return raw, None
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(aes_key).encrypt(nonce, raw, aad)
+    return ciphertext, nonce
+\end{lstlisting}
+
+\paragraph{Single-Round-Trip 1:1 Lookup with Status and Consent Enforcement.} A subtle security flaw in naive implementations is querying only \texttt{face\_embeddings}, which could allow a \texttt{suspended} or \texttt{revoked} user to remain verifiable. In \texttt{PostgresFaceRepository.get\_user\_embeddings()}, a single \texttt{LEFT JOIN} query (Listing~\ref{lst:lookup}) enforces user existence, \texttt{status = 'active'}, \texttt{consent\_signed = TRUE}, and \texttt{model\_version} isolation in one database round-trip.
+
+\begin{lstlisting}[language=SQL, caption={Single-round-trip 1:1 template lookup enforcing user lifecycle status, consent, and model isolation (\texttt{storage/pg\_repo.py}).}, label={lst:lookup}]
+SELECT u.status, u.consent_signed,
+       e.embedding_id, e.embedding_type, e.pose_bin,
+       e.vector_format, e.is_encrypted, e.vector_data, e.encryption_nonce,
+       e.yaw_deg, e.sharpness_score, e.det_score, e.face_size_px
+FROM users u
+LEFT JOIN face_embeddings e
+  ON e.user_id = u.user_id
+ AND e.model_version = %s
+ AND e.is_active = TRUE
+WHERE u.user_id = %s
+ORDER BY e.pose_bin ASC NULLS LAST;
+\end{lstlisting}
+
+\section{FastAPI Backend and Separated Web Portals}
+
+To decouple administrative enrollment from door verification while rendering clean Vietnamese typography without OpenCV font limitations or terminal blocking, we built a lightweight offline-capable web application (\texttt{web\_app.py} + \texttt{web/}). Zero external CDN assets are referenced so the application operates cleanly inside air-gapped intranets.
+
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Enrollment Portal (\texttt{/enroll}):} Presents a user metadata form with a mandatory Decree~13/2023 consent checkbox, an optional overwrite flag, a live webcam preview with a real-time \textbf{Yaw Meter} ($-25^\circ$ to $+25^\circ$) highlighting the three capture zones, three pose status cards ($-15^\circ, 0^\circ, +15^\circ$), and an administrative user table supporting one-click status revocation and hard deletion. Temporary enrollment sessions expire automatically after $300\text{ s}$ and are cleared from RAM immediately upon commit or cancellation.
+    \item \textbf{1:1 Verification Terminal (\texttt{/verify}):} Provides an uncluttered door kiosk UI containing only \texttt{claimed\_user\_id} and \texttt{door\_id} inputs, a single-shot \textit{Verify \& Log} button, a continuous live preview toggle (which omits DB logging to prevent log flooding), a high-contrast verdict banner (\texttt{ACCEPT} / \texttt{REJECT} / \texttt{USER\_NOT\_FOUND} / \texttt{USER\_INACTIVE} / \texttt{FTA}), three per-angle cosine progress bars with a visual $\tau = 0.3372$ threshold line, per-stage latency telemetry, and a live table of the latest PostgreSQL \texttt{access\_logs}.
+    \item \textbf{Embedding Parity with OpenCV:} In \texttt{web/camera.js}, the visible \texttt{<video>} element is CSS-mirrored for natural user ergonomics, while frames captured onto the offscreen canvas are transmitted \textbf{unflipped} as raw JPEG bytes. Thus, templates enrolled via the web browser produce bit-consistent verification behavior when tested in \texttt{webcam\_inference.py} and vice versa.
+\end{itemize}
+
+Table~\ref{tab:api_endpoints} summarizes the implemented REST endpoints, serving directly as the integration interface for future Phase~2 system orchestration.
+
+\begin{table}[H]
+\centering
+\caption{REST API Endpoints Exposed by \texttt{web\_app.py}.}
+\label{tab:api_endpoints}
+\renewcommand{\arraystretch}{1.18}
+\small
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{Method} & \textbf{Endpoint} & \textbf{Function} \\
+\midrule
+\texttt{GET} & \texttt{/}, \texttt{/enroll}, \texttt{/verify} & Serve landing portal and separated Enrollment / Verification HTML views \\
+\texttt{GET} & \texttt{/api/health} & Report active AI device, PostgreSQL status, encryption mode, and $\tau$ \\
+\texttt{POST} & \texttt{/api/enroll/start} & Validate consent \& uniqueness (409 on conflict); open 3-angle session \\
+\texttt{POST} & \texttt{/api/enroll/frame} & Run AI + quality gate + yaw bin capture; auto-commit ACID on 3rd angle \\
+\texttt{DELETE} & \texttt{/api/enroll/\{sid\}} & Cancel active enrollment session and purge in-memory vectors \\
+\texttt{POST} & \texttt{/api/verify/frame} & Execute 1:1 $\max$-cosine match against PostgreSQL; optionally write \texttt{access\_logs} \\
+\texttt{GET} & \texttt{/api/users} & List non-sensitive user profiles, lifecycle status, and enrolled pose bins \\
+\texttt{PATCH} & \texttt{/api/users/\{id\}/status} & Transition user status (\texttt{active} / \texttt{suspended} / \texttt{revoked}) with audit log \\
+\texttt{DELETE} & \texttt{/api/users/\{id\}} & Hard-delete user and CASCADE erase all biometric vectors (Decree~13) \\
+\texttt{GET} & \texttt{/api/logs} & Fetch latest \texttt{access\_logs} entries for terminal verification feedback \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Containerized Deployment and Privacy Hygiene}
+
+PostgreSQL~16 is packaged via \texttt{docker-compose.yml} using \texttt{postgres:16-alpine} with memory-bounded startup parameters (\texttt{shared\_buffers=128MB}, \texttt{work\_mem=4MB}, \texttt{maintenance\_work\_mem=64MB}, \texttt{max\_connections=50}, \texttt{effective\_cache\_size=192MB}, and container \texttt{mem\_limit: 256m}). Persistent table files are bind-mounted to \texttt{./pgdata} on the host disk, ensuring zero data loss across container restarts while automatic schema initialization runs via \texttt{/docker-entrypoint-initdb.d/01\_schema.sql}. Cryptographic keys (\texttt{FACEID\_AES\_KEY}) and database credentials reside solely in an ignored \texttt{.env} file generated per deployment host; \texttt{.gitignore} strictly blocks \texttt{.env}, \texttt{pgdata/}, \texttt{local\_db/}, \texttt{eval\_snapshots/}, \texttt{demo\_evidence/}, and raw model/dataset binaries from version control.

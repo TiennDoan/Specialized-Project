@@ -1,0 +1,77 @@
+\documentclass[11pt,a4paper]{report}
+\renewcommand{\baselinestretch}{1.4}
+\input{.header}
+
+\AtBeginDocument{\renewcommand{\contentsname}{Contents}}
+
+\begin{document}
+\input{.cover}
+
+\cleardoublepage
+\pagenumbering{roman}
+
+\chapter*{Declaration}
+\addcontentsline{toc}{chapter}{Declaration}
+\input{chapter/Declaration}
+
+\chapter*{Acknowledgments}
+\addcontentsline{toc}{chapter}{Acknowledgments}
+\input{chapter/Acknowledgments}
+
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+\input{chapter/Abstract}
+
+\tableofcontents
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{List of Figures}
+\listoffigures
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{List of Tables}
+\listoftables
+
+\clearpage
+\phantomsection
+\addcontentsline{toc}{chapter}{List of Listings}
+\lstlistoflistings
+
+\clearpage
+\phantomsection
+\chapter*{List of Abbreviations}
+\addcontentsline{toc}{chapter}{List of Abbreviations}
+\input{chapter/Abbreviations}
+
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{Introduction}
+\input{chapter/chap1}
+
+\chapter{Preliminaries}
+\input{chapter/chap2}
+
+\chapter{Related Work}
+\input{chapter/chap3}
+
+\chapter{Proposed Work}
+\input{chapter/chap4}
+
+\chapter{Implementation}
+\input{chapter/chap5}
+
+\chapter{Evaluation}
+\input{chapter/chap6}
+
+\chapter{Conclusion}
+\input{chapter/chap7}
+
+\clearpage
+\addcontentsline{toc}{chapter}{References}
+\bibliographystyle{plain}
+\bibliography{refs/references}
+
+\end{document}

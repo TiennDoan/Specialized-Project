@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: faceid_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-faceid}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-faceid_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-faceid_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    # Memory-tuned PostgreSQL 16 for Intranet NFR (total system RAM <= 500 MB)
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=64MB"
+      - "-c"
+      - "max_connections=50"
+      - "-c"
+      - "effective_cache_size=192MB"
+    mem_limit: 256m
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+      - ./storage/schema_pg.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-faceid} -d ${POSTGRES_DB:-faceid_db}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

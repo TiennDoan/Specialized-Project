@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng ký khuôn mặt — Intranet FaceID</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      Intranet FaceID
+      <span class="badge">LUỒNG ĐĂNG KÝ · FR-01</span>
+    </a>
+    <nav class="nav-links">
+      <a href="/enroll" class="active">Đăng ký khuôn mặt</a>
+      <a href="/verify">Chuyển sang Xác thực 1:1 →</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="grid-2">
+      <!-- Left: Registration Form -->
+      <section class="card">
+        <h2>1. Thông tin người dùng</h2>
+        <form id="enrollForm">
+          <div class="field">
+            <label for="userId">Mã người dùng (MSSV / Mã CB) *</label>
+            <input id="userId" type="text" required maxlength="32" placeholder="VD: 2352088" />
+          </div>
+          <div class="field">
+            <label for="fullName">Họ và tên *</label>
+            <input id="fullName" type="text" required maxlength="128" placeholder="VD: Nguyễn Văn A" />
+          </div>
+          <div class="field">
+            <label for="role">Vai trò</label>
+            <select id="role">
+              <option value="student">Sinh viên (student)</option>
+              <option value="faculty">Giảng viên / Cán bộ (faculty)</option>
+              <option value="admin">Quản trị (admin)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="department">Khoa / Đơn vị (tùy chọn)</label>
+            <input id="department" type="text" maxlength="64" placeholder="VD: Khoa KH&amp;KT Máy tính" />
+          </div>
+
+          <label class="check-row">
+            <input id="consent" type="checkbox" required />
+            <span>
+              <strong>Xác nhận đồng ý sinh trắc (bắt buộc):</strong> Người dùng đồng ý lưu vector đặc trưng khuôn mặt (không lưu ảnh gốc) theo Nghị định 13/2023/NĐ-CP.
+            </span>
+          </label>
+
+          <label class="check-row">
+            <input id="overwrite" type="checkbox" />
+            <span>Ghi đè template mới nếu Mã người dùng đã tồn tại</span>
+          </label>
+
+          <div class="btn-row">
+            <button id="btnStart" type="submit" class="btn btn-primary">Bắt đầu quét 3 góc</button>
+            <button id="btnCancel" type="button" class="btn btn-secondary" disabled>Hủy phiên quét</button>
+          </div>
+        </form>
+
+        <div id="enrollAlert" class="alert"></div>
+      </section>
+
+      <!-- Right: Camera + 3-Angle Guide -->
+      <section class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h2 style="margin:0;">2. Thu thập 3 góc mặt (-15° / 0° / +15°)</h2>
+          <span id="camStatus" class="badge gray">Camera chưa bật</span>
+        </div>
+
+        <div class="video-stage">
+          <video id="video" autoplay playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="video-overlay-bar">
+            <span id="hudGuide">Điền thông tin bên trái rồi bấm "Bắt đầu quét 3 góc".</span>
+            <span id="hudTelemetry">Det -- ms | Emb -- ms</span>
+          </div>
+        </div>
+
+        <!-- Live Yaw Meter -->
+        <div class="yaw-panel">
+          <div class="yaw-header">
+            <span>Thước đo góc quay ngang (Yaw)</span>
+            <span id="yawValue">Yaw: -- °</span>
+          </div>
+          <div class="yaw-track">
+            <!-- Range -25 .. +25 deg (50 deg total):
+                 -15 ± 6 => [-21, -9] => left 8%, width 24%
+                   0 ± 6 => [ -6, +6] => left 38%, width 24%
+                 +15 ± 6 => [ +9,+21] => left 68%, width 24% -->
+            <div id="zone-m15" class="yaw-zone" style="left:8%;width:24%;"></div>
+            <div id="zone-0" class="yaw-zone" style="left:38%;width:24%;"></div>
+            <div id="zone-p15" class="yaw-zone" style="left:68%;width:24%;"></div>
+            <div id="yawNeedle" class="yaw-needle" style="left:50%;"></div>
+          </div>
+          <div class="yaw-labels">
+            <span>-25°</span>
+            <span><strong>-15°</strong></span>
+            <span><strong>0° (Thẳng)</strong></span>
+            <span><strong>+15°</strong></span>
+            <span>+25°</span>
+          </div>
+          <div class="muted" style="margin-top:6px;">
+            Xoay nhẹ đầu sang hai bên sao cho thanh xanh trượt vào lần lượt 3 vùng màu xanh lá (-15°, 0°, +15°).
+          </div>
+        </div>
+
+        <!-- 3 Pose Cards -->
+        <div class="pose-grid">
+          <div id="card-m15" class="pose-card">
+            <div class="angle">-15°</div>
+            <div class="desc">Góc nghiêng trái/phải 1</div>
+            <div id="meta-m15" class="meta" style="color:var(--muted);">Chờ chụp...</div>
+          </div>
+          <div id="card-0" class="pose-card">
+            <div class="angle">0°</div>
+            <div class="desc">Nhìn thẳng camera</div>
+            <div id="meta-0" class="meta" style="color:var(--muted);">Chờ chụp...</div>
+          </div>
+          <div id="card-p15" class="pose-card">
+            <div class="angle">+15°</div>
+            <div class="desc">Góc nghiêng trái/phải 2</div>
+            <div id="meta-p15" class="meta" style="color:var(--muted);">Chờ chụp...</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom: Enrolled Users Table -->
+    <section class="card" style="margin-top:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <h2 style="margin:0;">Danh sách người dùng trong PostgreSQL</h2>
+        <button id="btnRefreshUsers" class="btn btn-secondary btn-sm">Làm mới</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Mã người dùng</th>
+              <th>Họ tên</th>
+              <th>Vai trò</th>
+              <th>Trạng thái</th>
+              <th>Các góc đã lưu</th>
+              <th>Thao tác quản trị (Nghị định 13/2023)</th>
+            </tr>
+          </thead>
+          <tbody id="usersBody">
+            <tr><td colspan="6" class="muted">Đang tải danh sách...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/enroll.js"></script>
+</body>
+</html>

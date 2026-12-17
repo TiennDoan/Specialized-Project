@@ -1,0 +1,23 @@
+# Biometric data - never commit (Decree 13/2023/ND-CP)
+local_db/
+eval_snapshots/
+demo_evidence/
+local_webcam_eval.csv
+*.npy
+*.db
+*.sqlite
+*.faiss
+pgdata/
+
+# Models, datasets and packaged exports (large files)
+models/
+benchmark_dataset/
+exports/
+*.onnx
+*.zip
+
+# Environment & secrets
+.env
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,56 @@
+\section{Real-Time Face Detection Models}
+
+Modern face detectors balance localization accuracy (especially 5-point landmark precision required for alignment) against inference latency on constrained hardware:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{MTCNN}~\cite{zhang2016mtcnn} employs a three-stage cascaded CNN (P-Net, R-Net, O-Net). While historically popular, its sequential multi-scale image pyramid produces variable latency that degrades as more faces enter the scene and is significantly slower than modern single-stage detectors.
+    \item \textbf{RetinaFace}~\cite{deng2020retinaface} introduces multi-task single-shot localization combining bounding-box regression, 5-point landmarks, and dense 3D mesh supervision. Its ResNet-50 backbone offers top accuracy on WIDER FACE Hard subsets, but its heavy compute footprint limits real-time execution on low-power edge devices.
+    \item \textbf{YuNet}~\cite{wu2023yunet} is an ultra-compact millisecond-level detector ($\sim 230\text{ KB}$) integrated into OpenCV Zoo. Although our team's benchmark measured $46.08\text{ ms}$ CPU latency for \texttt{yunet + mobilefacenet}, its EER degraded to $3.90\%$ (nearly $10\times$ worse than SCRFD-500M) due to lower landmark precision degrading downstream alignment.
+    \item \textbf{SCRFD}~\cite{guo2022scrfd} redistributes training samples and network FLOPs across backbone, neck, and head stages via neural architecture search. The \textbf{SCRFD-500M} variant ($\sim 500\text{ MFLOPs}$, $2.52\text{ MB}$) provides substantially sharper landmark accuracy than YuNet while remaining $3\times$ faster than \textbf{SCRFD-2.5G}, making it ideal for real-time verification.
+\end{itemize}
+
+\section{Face Recognition Backbones: Lightweight vs. Heavyweight}
+
+Deep face representation has progressed from triplet-loss Euclidean embeddings in \textbf{FaceNet}~\cite{schroff2015facenet} to angular margin classifiers on the unit hypersphere. \textbf{ArcFace}~\cite{deng2019arcface} with ResNet-50/100 backbones set strong accuracy baselines on LFW and MegaFace, while \textbf{AdaFace}~\cite{kim2022adaface} refined margin scheduling by using feature norm $\|\mathbf{f}\|_2$ as a proxy for image quality, boosting performance on low-resolution and blurry surveillance probes.
+
+However, heavyweight backbones such as \texttt{AdaFace-IR50} require $\sim 177\text{ MB}$ of weights and $294.11\text{ ms}$ per CPU inference (already consuming $98\%$ of our $300\text{ ms}$ end-to-end budget). Conversely, \textbf{MobileFaceNet}~\cite{chen2018mobilefacenets} trained on WebFace600K (\texttt{w600k\_mbf})~\cite{zhu2021webface260m} compresses the embedder to $13.62\text{ MB}$ and cuts CPU latency by $3.5\times$ while preserving $>99\%$ TAR at $\text{FAR} \le 0.1\%$.
+
+\section{Biometric Template Representation Strategies}
+
+Enrolling a user from a single frontal webcam frame is brittle against blinking, motion blur, or minor head rotation at access doors. Two multi-frame enrollment strategies are commonly adopted:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{L2-Normalized Centroid:} Averaging $N$ unit embeddings $\{\mathbf{e}_i\}_{i=1}^N$ and re-normalizing $\mathbf{c} = (\sum_i \mathbf{e}_i) / \|\sum_i \mathbf{e}_i\|_2$ maximizes total cosine similarity with the enrollment samples (by Cauchy--Schwarz) and reduces independent noise variance by a factor of $N$. However, letting $\bar{\mathbf{e}} = \frac{1}{N}\sum_i \mathbf{e}_i$ and $R = \|\bar{\mathbf{e}}\|_2 \le 1$, any probe $\mathbf{p}$ satisfies:
+    \begin{equation}
+        \langle \mathbf{p}, \mathbf{c} \rangle = \frac{1}{R} \cdot \frac{1}{N}\sum_{i=1}^N \langle \mathbf{p}, \mathbf{e}_i \rangle \ge \frac{1}{N}\sum_{i=1}^N \langle \mathbf{p}, \mathbf{e}_i \rangle \quad (\text{when sum} \ge 0).
+        \label{eq:centroid_amp}
+    \end{equation}
+    This $1/R$ amplification shifts both genuine and impostor score distributions slightly upward relative to single-image LFW calibration, and averaging across wider yaw poses can blur distinctive side-profile geometry.
+    \item \textbf{Pose-Indexed Multi-Vector Templates:} Storing $K$ distinct embeddings sampled across controlled yaw bins (e.g., $-15^\circ, 0^\circ, +15^\circ$) and scoring via $\max_{k \in \{1..K\}} \langle \mathbf{p}, \mathbf{e}_k \rangle$ preserves sharp pose-specific features for off-frontal approaches while maintaining exact image-to-image cosine scale. With small $K = 3$ and 1:1 verification, both storage ($\sim 6.2\text{ KB}$/user) and dot-product compute ($3 \times 512$ multiply-adds) remain negligible.
+\end{enumerate}
+
+\section{Storage Architectures for Facial Embeddings}
+
+Prior biometric storage designs generally fall into four architectural categories (analyzed as Options A1--A4 in our Task~3 design study):
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Embedded Relational File (A1 -- SQLite WAL + BLOB):} Zero-server setup with sub-millisecond single-thread 1:1 reads and minimal RAM ($< 30\text{ MB}$). However, SQLite permits only one concurrent writer; under multi-door intranet access logging, simultaneous writes trigger \texttt{SQLITE\_BUSY} lock contention unless serialized through a separate write queue.
+    \item \textbf{Single-DBMS Relational Server (A2 -- PostgreSQL~16~\cite{postgresql16}):} Provides mature MVCC concurrency, full ACID transactions, role-based access control, and native binary (\texttt{BYTEA}) storage. When 1:N search is required, \texttt{pgvector} adds HNSW indexing~\cite{malkov2020hnsw}; critically, when the application scope is \textbf{strictly 1:1}, standard B-Tree indexing on \texttt{(user\_id, model\_version, is\_active)} delivers millisecond latency without HNSW RAM bloat and permits application-level AES-256-GCM encryption directly on stored vectors.
+    \item \textbf{Hybrid RDBMS + In-Memory ANN (A3 -- SQL + FAISS~\cite{johnson2021faiss}):} Excels at sub-millisecond 1:N search across millions of vectors, but introduces dual-store synchronization hazards (risking ``ghost vectors'' remaining in FAISS RAM after SQL deletion, violating Decree~13/2023 Right to Erasure) and doubles memory overhead.
+    \item \textbf{Dedicated Vector Databases (A4 -- Qdrant + RDBMS):} Purpose-built for distributed billion-scale ANN retrieval and metadata filtering, but over-engineered for 1:1 intranet access control, requiring two database services and distributed transaction coordination.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Qualitative Comparison of Biometric Storage Architectures for Intranet 1:1 Access Control.}
+\label{tab:storage_related}
+\renewcommand{\arraystretch}{1.2}
+\small
+\begin{tabularx}{\textwidth}{@{}lccccX@{}}
+\toprule
+\textbf{Architecture} & \textbf{Multi-Door ACID} & \textbf{App-Level AES-GCM} & \textbf{Single Source of Truth} & \textbf{RAM (5k Users)} & \textbf{Suitability for 1:1 Intranet} \\
+\midrule
+A1: SQLite WAL & Limited (1 writer) & Yes & Yes & $< 30$\,MB & Best for standalone single-door kiosks. \\
+\textbf{A2: PostgreSQL 16 (BYTEA)} & \textbf{Full MVCC} & \textbf{Yes} & \textbf{Yes} & \textbf{$\sim 135\text{--}186$\,MB} & \textbf{Optimal for multi-door 1:1 Intranet (Selected).} \\
+A3: RDBMS + FAISS & Split state & No (in ANN) & No & High & Unnecessary complexity without 1:N requirement. \\
+A4: Qdrant + RDBMS & Distributed & No (in ANN) & No & High & Over-engineered; adds second DB service. \\
+\bottomrule
+\end{tabularx}
+\end{table}

@@ -1,0 +1,291 @@
+\section{Problem Statement}
+
+Let $\mathcal{U}$ denote the set of authorized members within an organizational intranet (students, faculty, and staff). Our goal is to design a self-hosted, real-time 1:1 facial verification system consisting of two decoupled operational workflows backed by a single ACID-compliant database:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Multi-Angle Enrollment (FR-01):} Given a user profile $u \in \mathcal{U}$ with explicit biometric consent ($\text{consent\_signed} = \texttt{TRUE}$), acquire $K = 3$ quality-gated RGB frames $\{I_{-15}, I_{0}, I_{+15}\}$ spanning canonical yaw angles $\mathcal{B} = \{-15^\circ, 0^\circ, +15^\circ\}$, map each frame through the fixed neural pipeline $\phi_m: I \mapsto \mathbf{e} \in \mathbb{S}^{511}$ tagged with model identifier $m$, verify vector invariants, encrypt each vector using AES-256-GCM bound to $(u, m, \text{emb\_id})$, and commit the user record, all $K=3$ encrypted templates, and an administrative audit entry atomically.
+    \item \textbf{Real-Time 1:1 Verification (FR-02):} Given a claimed identifier $u^*$ and a live probe frame $I_{\text{probe}}$ captured at door terminal $d$, verify that $u^*$ exists, is \texttt{active}, and has signed consent; retrieve and decrypt its active templates $\{\mathbf{e}_b\}_{b \in \mathcal{B}}$ for the active model $m$; compute $\mathbf{p} = \phi_m(I_{\text{probe}})$ and the maximum cosine score
+    \begin{equation}
+        s(u^*, I_{\text{probe}}) = \max_{b \in \mathcal{B}} \; \langle \mathbf{p},\, \mathbf{e}_b \rangle,
+        \label{eq:max_cosine}
+    \end{equation}
+    emit verdict $\texttt{ACCEPT}$ iff $s \ge \tau_m$ (else $\texttt{REJECT}$), and persist the structured verification outcome to \texttt{access\_logs} within an end-to-end latency ceiling of $300\text{ ms}$ (and storage $p_{99} \le 20\text{ ms}$) while staying under $500\text{ MB}$ total system RAM.
+\end{enumerate}
+
+\section{Challenges}
+
+Translating the above formulation into a dependable intranet prototype raises six concrete technical challenges:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Native Deployment Fragility on Windows:} The standard Python \texttt{insightface} library requires C++ / Cython native compilation, causing frequent environment failures on Windows~11 workstations. Furthermore, \texttt{onnxruntime-gpu} $\ge 1.32$ targets CUDA~13 rather than legacy CUDA~12 libraries, and silent CPU fallbacks risk invalidating latency benchmarks.
+    \item \textbf{Strict Accuracy--Latency--Memory Trade-Off:} Heavyweight models (\texttt{AdaFace-IR50}) consume $176.9\text{ MB}$ and $294.1\text{ ms}$ on CPU, whereas ultra-tiny detectors (\texttt{YuNet}) degrade EER to $3.90\%$. Simultaneously, total system RAM must remain $\le 500\text{ MB}$.
+    \item \textbf{Head-Pose Variation During Live Access:} Real users rarely approach a door camera at a perfectly frontal $0^\circ$ angle. Enrolling a single frontal snapshot increases false rejections under slight head turns, while naive 5-frame centroid averaging amplifies scores by $1/R$ (Equation~\eqref{eq:centroid_amp}) and blurs distinct profile geometry.
+    \item \textbf{Tension Between Vector Indexing and Encryption at Rest:} Approximate Nearest Neighbor indexes (such as \texttt{pgvector} HNSW or FAISS) require plaintext numeric vectors to traverse proximity graphs; encrypting vectors with AES-256-GCM at the application layer breaks ANN search and vice versa.
+    \item \textbf{Regulatory Compliance vs. Auditability:} Under Decree~13/2023/ND-CP~\cite{decree13_2023}, Admin hard deletion must purge every biometric vector for a departed user with zero orphan remnants, yet security logs (\texttt{access\_logs}, \texttt{admin\_audit\_logs}) must remain intact for post-incident auditing.
+    \item \textbf{Avoiding Overfitting and Fine-Tuning Pitfalls:} Fine-tuning a 600k-identity open-set backbone on a handful of local project members causes severe overfitting, catastrophic forgetting, invalidation of LFW threshold calibration, and requires storing raw face photographs (contrary to Decree~13/2023 data minimization).
+\end{enumerate}
+
+\section{Proposed Solutions}
+
+\subsection{Overall System Architecture}
+
+Figure~\ref{fig:sys_arch} illustrates our proposed layered architecture. Client interfaces are intentionally split into a dedicated \textbf{Enrollment Portal} (\texttt{/enroll}) and an isolated \textbf{1:1 Verification Terminal} (\texttt{/verify}), complemented by a native OpenCV webcam client for direct FPS evaluation. All business logic passes through a single FastAPI service layer coordinating the GPU ONNX inference engine, the quality/yaw module, and the \texttt{FaceRepository} data-access contract backed by a memory-capped PostgreSQL~16 Docker container.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.7cm and 0.9cm,
+    box/.style={rectangle, draw=black!75, rounded corners=4pt, thick, align=center, minimum height=1.05cm, inner sep=6pt, font=\small},
+    ui/.style={box, fill=blue!8, draw=blue!60!black, minimum width=3.2cm},
+    svc/.style={box, fill=teal!8, draw=teal!60!black, minimum width=3.6cm},
+    ai/.style={box, fill=orange!10, draw=orange!70!black, minimum width=3.5cm},
+    sec/.style={box, fill=green!10, draw=green!60!black, minimum width=3.6cm},
+    db/.style={cylinder, shape border rotate=90, aspect=0.22, draw=purple!70!black, fill=purple!8, thick, align=center, minimum height=1.4cm, minimum width=3.5cm, font=\small},
+    arr/.style={-{Latex[length=2.4mm]}, thick, draw=black!75}
+]
+    % Clients
+    \node[ui] (enroll_ui) {\textbf{Enrollment Portal}\\\texttt{GET /enroll} (FR-01)\\Form + Consent + 3-Angle};
+    \node[ui, below=0.55cm of enroll_ui] (verify_ui) {\textbf{Verification Terminal}\\\texttt{GET /verify} (FR-02)\\Claimed ID + 1:1 Verdict};
+    \node[ui, below=0.55cm of verify_ui] (cv_ui) {\textbf{OpenCV Client}\\\texttt{webcam\_inference.py}\\Direct HUD \& CSV Eval};
+
+    % FastAPI / App Layer
+    \node[svc, right=1.3cm of verify_ui] (api) {\textbf{FastAPI Backend}\\\texttt{web\_app.py}\\Session TTL + AI Lock\\REST Endpoints};
+
+    % AI Engine
+    \node[ai, above right=0.15cm and 1.2cm of api] (ai_pipe) {\textbf{ONNX GPU Pipeline}\\SCRFD-500M + LMEDS\\MobileFaceNet (512-D L2)\\\texttt{face\_quality.py} (Yaw/Blur)};
+
+    % Storage Layer
+    \node[sec, below right=0.15cm and 1.2cm of api] (repo) {\textbf{FaceRepository (A2)}\\\texttt{PostgresFaceRepository}\\Storage Gate + AES-256-GCM\\AAD Binding + ACID Pool};
+
+    % Database
+    \node[db, right=1.2cm of repo] (pg) {\textbf{PostgreSQL 16}\\Docker ($\le 256$\,MB)\\5 Tables + \texttt{BYTEA}\\Volume: \texttt{./pgdata}};
+
+    % Arrows
+    \draw[arr] (enroll_ui.east) -- ++(0.45,0) |- (api.west);
+    \draw[arr] (verify_ui.east) -- (api.west);
+    \draw[arr, dashed] (cv_ui.east) -- ++(0.6,0) |- (repo.west);
+    \draw[arr, dashed] (cv_ui.east) -- ++(0.6,0) |- (ai_pipe.west);
+    \draw[arr] (api.east) -- ++(0.45,0) |- (ai_pipe.west);
+    \draw[arr] (api.east) -- ++(0.45,0) |- (repo.west);
+    \draw[arr, <->] (repo.east) -- (pg.west);
+\end{tikzpicture}%
+}
+\caption{Overall system architecture of Intranet FaceID with separated Enrollment (\texttt{/enroll}) and Verification (\texttt{/verify}) flows, local GPU ONNX inference, AES-256-GCM encryption, and containerized PostgreSQL~16 storage.}
+\label{fig:sys_arch}
+\end{figure}
+
+\subsection{Self-Contained Real-Time AI Pipeline}
+
+To eliminate \texttt{insightface} compilation issues, we re-implemented the entire four-stage inference pipeline directly in Python using \texttt{onnxruntime-gpu}, \texttt{cv2}, and \texttt{numpy} (Figure~\ref{fig:ai_pipeline}):
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Pre-processing \& SCRFD-500M Detection:} Each $1280\times 720$ BGR frame is letterboxed to $640\times 640$ with scale factor $s_{\text{det}} = 0.5$ to preserve aspect ratio, RGB-swapped, normalized by $(x - 127.5)/128.0$, and decoded across strides $\{8, 16, 32\}$ via Equation~\eqref{eq:scrfd_decode}, followed by confidence filtering ($p \ge 0.45$) and greedy NMS ($\text{IoU} = 0.40$). The largest bounding box is selected as the active door subject.
+    \item \textbf{LMEDS Similarity Alignment:} The five detected landmarks are fitted to the canonical $112\times 112$ ArcFace reference template via \texttt{cv2.estimateAffinePartial2D(..., method=cv2.LMEDS)} and warped with bilinear interpolation.
+    \item \textbf{MobileFaceNet Embedding:} The aligned $112\times 112$ RGB crop is normalized using the exact InsightFace MobileFaceNet convention $(x - 127.5)/127.5$, forwarded through \texttt{w600k\_mbf.onnx}, and L2-normalized to unit length ($\|\mathbf{e}\|_2 = 1$).
+    \item \textbf{GPU Guard \& Warm-Up:} At initialization, \texttt{ort.preload\_dlls()} loads pip-bundled CUDA~13/cuDNN~9 runtime libraries and enforces \texttt{CUDAExecutionProvider} (raising an explicit runtime error unless \texttt{--allow-cpu} is passed for debugging). Three dummy warm-up passes run \texttt{EXHAUSTIVE} cuDNN convolution search before real frames arrive.
+\end{enumerate}
+
+Rather than fine-tuning the pretrained weights on local data---which risks catastrophic forgetting and invalidates benchmark thresholds---domain adaptation is handled cleanly through threshold validation, quality gating, and multi-angle templates.
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    node distance=0.55cm,
+    stage/.style={rectangle, draw=blue!65!black, fill=blue!6, rounded corners=4pt, thick, align=center, minimum height=1.2cm, minimum width=2.55cm, font=\scriptsize},
+    dec/.style={rectangle, draw=green!60!black, fill=green!9, rounded corners=4pt, thick, align=center, minimum height=1.2cm, minimum width=2.4cm, font=\scriptsize},
+    arr/.style={-{Latex[length=2.2mm]}, thick}
+]
+    \node[stage] (s0) {\textbf{Input Frame}\\$1280\times 720$ BGR\\Letterbox $640\times 640$\\$(x-127.5)/128$};
+    \node[stage, right=of s0] (s1) {\textbf{1. SCRFD-500M}\\9 output tensors\\Strides $8,16,32$\\NMS ($\text{IoU}=0.4$)};
+    \node[stage, right=of s1] (s2) {\textbf{2. Alignment}\\5 Landmarks\\4-DoF LMEDS\\Warp $112\times 112$};
+    \node[stage, right=of s2] (s3) {\textbf{3. MobileFaceNet}\\$(x-127.5)/127.5$\\$\mathbf{f}\in\mathbb{R}^{512}$\\$\mathbf{e}=\mathbf{f}/\|\mathbf{f}\|_2$};
+    \node[dec, right=of s3] (s4) {\textbf{4. 1:1 Max Match}\\$\max_{b}\langle \mathbf{e}, \mathbf{e}_b \rangle$\\$b\in\{-15^\circ,0^\circ,+15^\circ\}$\\$\ge 0.3372$?};
+
+    \draw[arr] (s0) -- (s1);
+    \draw[arr] (s1) -- (s2);
+    \draw[arr] (s2) -- (s3);
+    \draw[arr] (s3) -- (s4);
+\end{tikzpicture}%
+}
+\caption{Four-stage real-time facial verification inference pipeline implemented without external \texttt{insightface} wrappers.}
+\label{fig:ai_pipeline}
+\end{figure}
+
+\subsection{Roll-Invariant 5-Landmark Yaw Estimation and 3-Angle Enrollment}
+
+To capture $K = 3$ pose-distinct vectors at $-15^\circ$, $0^\circ$, and $+15^\circ$ without loading an extra head-pose neural network, we derive a closed-form geometric yaw estimator directly from the five SCRFD landmarks (\texttt{left\_eye} $\mathbf{p}_L$, \texttt{right\_eye} $\mathbf{p}_R$, and \texttt{nose} $\mathbf{p}_N$). Let $\mathbf{v}_e = \mathbf{p}_R - \mathbf{p}_L$, $w = \|\mathbf{v}_e\|_2$, unit eye-line axis $\hat{\mathbf{u}} = \mathbf{v}_e / w$, and eye midpoint $\mathbf{p}_m = \frac{1}{2}(\mathbf{p}_L + \mathbf{p}_R)$. Under horizontal head rotation by angle $\theta$, the projected inter-ocular span scales as $w_0 \cos\theta$ while the nose tip protrudes laterally by $z_0 \sin\theta$, yielding:
+\begin{equation}
+    \hat{\theta}_{\text{yaw}} = \arctan\!\left(\frac{w_0}{z_0} \cdot \frac{\langle \mathbf{p}_N - \mathbf{p}_m,\, \hat{\mathbf{u}} \rangle}{\|\mathbf{p}_R - \mathbf{p}_L\|_2}\right),
+    \label{eq:yaw_geom}
+\end{equation}
+with anthropometric perspective-calibrated gain $w_0 / z_0 = 63.0 / 30.5 \approx 2.066$ for typical $60\text{--}80\text{ cm}$ webcam distances. Projecting onto $\hat{\mathbf{u}}$ makes $\hat{\theta}_{\text{yaw}}$ strictly invariant to in-plane head roll, face scale, and unknown camera focal length, while avoiding 5-point \texttt{solvePnP} flip instabilities.
+
+Each enrollment candidate frame must pass a four-rule quality gate (\texttt{enrollment\_gate}): exactly 1 face in frame, $\text{det\_score} \ge 0.60$, $\min(\text{width}, \text{height}) \ge 80\text{ px}$, and Laplacian blur variance $\operatorname{Var}(\nabla^2 I_{\text{gray,112}}) \ge 20.0$, spaced by at least $0.35\text{--}0.40\text{ s}$ between consecutive captures. As shown in Figure~\ref{fig:yaw_bins}, each target angle uses a $\pm 6^\circ$ capture window separated by $3^\circ$ deadzones so borderline angles never ambiguously trigger adjacent bins.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.95]
+    % Axis track from -25 to +25 mapped to x in [0, 12.5] (0.25 cm per deg)
+    \fill[gray!18, rounded corners=3pt] (0,0) rectangle (12.5,0.75);
+    % Bin -15: [-21, -9] -> x in [1.0, 4.0]
+    \fill[green!28] (1.0,0) rectangle (4.0,0.75);
+    \draw[green!60!black, dashed, thick] (1.0,0) -- (1.0,0.75) (4.0,0) -- (4.0,0.75);
+    % Bin 0: [-6, +6] -> x in [4.75, 7.75]
+    \fill[green!28] (4.75,0) rectangle (7.75,0.75);
+    \draw[green!60!black, dashed, thick] (4.75,0) -- (4.75,0.75) (7.75,0) -- (7.75,0.75);
+    % Bin +15: [+9, +21] -> x in [8.5, 11.5]
+    \fill[green!28] (8.5,0) rectangle (11.5,0.75);
+    \draw[green!60!black, dashed, thick] (8.5,0) -- (8.5,0.75) (11.5,0) -- (11.5,0.75);
+
+    \draw[black!70, thick, rounded corners=3pt] (0,0) rectangle (12.5,0.75);
+
+    % Center target labels inside bins
+    \node[font=\footnotesize\bfseries, green!40!black] at (2.5, 0.375) {Bin $-15^\circ$};
+    \node[font=\footnotesize\bfseries, green!40!black] at (6.25, 0.375) {Bin $0^\circ$};
+    \node[font=\footnotesize\bfseries, green!40!black] at (10.0, 0.375) {Bin $+15^\circ$};
+
+    % Tick labels below
+    \foreach \angleval/\xpos in {-25/0, -21/1.0, -15/2.5, -9/4.0, -6/4.75, 0/6.25, +6/7.75, +9/8.5, +15/10.0, +21/11.5, +25/12.5} {
+        \draw[black!60] (\xpos, 0) -- (\xpos, -0.14);
+        \node[font=\scriptsize, below] at (\xpos, -0.14) {$\angleval^\circ$};
+    }
+
+    % Deadzone callouts above
+    \draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, red!70!black] (4.0, 0.98) -- (4.75, 0.98);
+    \node[font=\scriptsize, red!70!black, above] at (4.375, 0.98) {$3^\circ$ gap};
+    \draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, red!70!black] (7.75, 0.98) -- (8.5, 0.98);
+    \node[font=\scriptsize, red!70!black, above] at (8.125, 0.98) {$3^\circ$ gap};
+\end{tikzpicture}
+\caption{Non-overlapping 3-angle enrollment bins ($-15^\circ \pm 6^\circ$, $0^\circ \pm 6^\circ$, $+15^\circ \pm 6^\circ$) separated by $3^\circ$ deadzones for deterministic $K = 3$ multi-vector capture.}
+\label{fig:yaw_bins}
+\end{figure}
+
+\subsection{Encrypted PostgreSQL 16 Storage (Option A2) and Schema Design}
+
+Because the system scope is strictly 1:1 verification, we adopt \textbf{Option A2 (PostgreSQL~16 with binary \texttt{BYTEA} storage)} without deploying HNSW/FAISS ANN indexes. This design decision yields three major advantages: (i) zero ANN graph memory bloat, keeping total RAM comfortably below $500\text{ MB}$ even at scale; (ii) single-DBMS ACID consistency eliminating dual-store ghost-vector bugs; and (iii) seamless compatibility with application-level \textbf{AES-256-GCM} encryption.
+
+\paragraph{Normalized Five-Table Schema.} Figure~\ref{fig:erd} shows the relational schema defined in \texttt{storage/schema\_pg.sql}:
+\begin{itemize}[leftmargin=*]
+    \item \texttt{model\_registry} centralizes \texttt{model\_version}, \texttt{embedding\_dim} (512), \texttt{threshold\_tau} ($0.3372$), \texttt{aggregation\_mode} (\texttt{'max'}), and \texttt{expected\_k} ($3$), preventing cross-model vector contamination.
+    \item \texttt{users} records identity metadata, lifecycle status (\texttt{active} / \texttt{suspended} / \texttt{revoked}), and mandatory Decree~13/2023 consent timestamps.
+    \item \texttt{face\_embeddings} stores $K = 3$ rows per user via a 1-to-N relationship with \texttt{ON DELETE CASCADE}, indexed by \texttt{(user\_id, model\_version, is\_active)} and protected by a partial unique index \texttt{uq\_face\_emb\_active\_pose} guaranteeing at most one active vector per pose bin $\{-15, 0, 15\}$. A database \texttt{CHECK} constraint enforces an exact 12-byte \texttt{encryption\_nonce} whenever \texttt{is\_encrypted = TRUE}.
+    \item \texttt{access\_logs} and \texttt{admin\_audit\_logs} are intentionally \textbf{decoupled from hard foreign keys} to \texttt{users} so that hard-deleting a user purges all biometric templates while preserving security and compliance trails.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+    tbl/.style={rectangle, draw=black!80, rounded corners=3pt, thick, fill=white, font=\scriptsize, inner sep=4pt},
+    fk/.style={-{Latex[length=2.2mm]}, thick, draw=blue!70!black},
+    soft/.style={-{Latex[length=2.2mm]}, thick, dashed, draw=gray!80}
+]
+    \node[tbl] (mr) at (0, 3.2) {%
+        \begin{tabular}{@{}l@{}}
+        \textbf{model\_registry}\\\hline
+        \underline{model\_version} VARCHAR(64) PK\\
+        detector\_name, embedder\_name\\
+        embedding\_dim INT (512)\\
+        threshold\_tau REAL (0.3372)\\
+        aggregation\_mode ('max'|'centroid')\\
+        expected\_k INT (3)
+        \end{tabular}%
+    };
+
+    \node[tbl] (usr) at (0, -0.6) {%
+        \begin{tabular}{@{}l@{}}
+        \textbf{users}\\\hline
+        \underline{user\_id} VARCHAR(32) PK\\
+        full\_name VARCHAR(128)\\
+        role ('student'|'faculty'|'admin')\\
+        status ('active'|'suspended'|'revoked')\\
+        consent\_signed BOOL, consent\_at\\
+        created\_at, updated\_at
+        \end{tabular}%
+    };
+
+    \node[tbl, fill=green!5, draw=green!55!black] (emb) at (6.5, 1.3) {%
+        \begin{tabular}{@{}l@{}}
+        \textbf{face\_embeddings}\\\hline
+        \underline{embedding\_id} UUID PK\\
+        user\_id FK $\to$ users (CASCADE)\\
+        model\_version FK $\to$ model\_registry\\
+        pose\_bin SMALLINT (-15|0|15)\\
+        vector\_format ('fp32'|'fp16'|'int8')\\
+        is\_encrypted BOOL, nonce BYTEA(12)\\
+        \textbf{vector\_data BYTEA (AES-GCM)}\\
+        yaw\_deg, sharpness, det\_score, size\_px
+        \end{tabular}%
+    };
+
+    \node[tbl, fill=orange!5, draw=orange!65!black] (alog) at (13.0, 2.7) {%
+        \begin{tabular}{@{}l@{}}
+        \textbf{access\_logs}\\\hline
+        \underline{log\_id} BIGSERIAL PK\\
+        door\_id VARCHAR(32)\\
+        claimed\_user\_id (soft ref)\\
+        matched\_emb\_id (soft ref)\\
+        cosine\_score, threshold\_used\\
+        verdict ('ACCEPT'|'REJECT'|...)\\
+        latency\_db\_ms, latency\_total\_ms
+        \end{tabular}%
+    };
+
+    \node[tbl, fill=purple!5, draw=purple!60!black] (audit) at (13.0, -0.6) {%
+        \begin{tabular}{@{}l@{}}
+        \textbf{admin\_audit\_logs}\\\hline
+        \underline{audit\_id} BIGSERIAL PK\\
+        admin\_id VARCHAR(32)\\
+        action ('CREATE'|'DELETE'|...)\\
+        target\_user\_id (soft ref)\\
+        detail\_json TEXT (no raw vec)\\
+        created\_at TIMESTAMPTZ
+        \end{tabular}%
+    };
+
+    \draw[fk] (emb.west) -- ++(-0.5,0) |- node[pos=0.25, right, font=\tiny] {N:1} (mr.east);
+    \draw[fk] (emb.west) -- ++(-0.5,0) |- node[pos=0.72, above, font=\tiny, blue!70!black] {ON DELETE CASCADE} (usr.east);
+    \draw[soft] (alog.west) -- node[above, font=\tiny, gray!80!black] {soft ref} (emb.east |- alog.west);
+    \draw[soft] (audit.south) -- ++(0,-0.45) -| node[pos=0.25, below, font=\tiny, gray!80!black] {survives hard delete} (usr.south);
+\end{tikzpicture}%
+}
+\caption{Normalized five-table PostgreSQL~16 Entity--Relationship Diagram (ERD) supporting $K = 3$ multi-angle encrypted templates, model isolation, cascading hard delete, and decoupled audit trails.}
+\label{fig:erd}
+\end{figure}
+
+\paragraph{Quantitative Sizing and Engineering Formulas (F1--F6).} Following our Task~3 methodology, six quantitative models govern capacity planning and benchmark design:
+\begin{align}
+    \text{(F1) Disk Sizing:} \quad & S_{\text{total}} = U \cdot \bigl(M_{\text{user}} + K (d \cdot b + M_{\text{vec}})\bigr)\,\alpha_{\text{idx}} + L_{\text{day}} D_{\text{ret}} M_{\text{log}}, \label{eq:f1} \\
+    \text{(F2) Latency Budget:} \quad & T_{\text{total}} = T_{\text{net}} + \underbrace{T_{\text{det}} + T_{\text{emb}}}_{T_{\text{AI}}} + \underbrace{T_{\text{db}} + T_{\text{dec}} + T_{\text{match}} + T_{\text{log}}}_{T_{\text{storage}}} \le 300\text{ ms}, \label{eq:f2} \\
+    \text{(F3) RAM Budget:} \quad & R_{\text{total}} = R_{\text{AI}} + R_{\text{DB}} + R_{\text{HNSW}} \le 500\text{ MB}, \quad R_{\text{HNSW}} = 0\text{ (pure 1:1)}, \label{eq:f3} \\
+    \text{(F4) Quantization Error:} \quad & |\Delta s|_{\max} = \max_i \bigl| s_{\text{fp32}}(q_i, v_i) - s_{\text{quant}}(q_i, v_i) \bigr| < 10^{-3}, \label{eq:f4} \\
+    \text{(F5) Peak Concurrency:} \quad & \lambda_{\text{peak}} = N_{\text{doors}} \cdot r_{\text{pass/s}}, \qquad \text{TPS}_{\text{DB}} \ge 2\,\lambda_{\text{peak}}, \label{eq:f5} \\
+    \text{(F6) Tail Sample Size:} \quad & n \ge \frac{10}{1 - q} \implies n \ge 1{,}000 \text{ queries for } q = 0.99 \;(p_{99}). \label{eq:f6}
+\end{align}
+Setting $R_{\text{HNSW}} = 0$ via pure 1:1 lookup directly prevents the $545\text{ MB}$ HNSW memory overflow that would otherwise occur at 50,000 users ($N_{\text{vec}} = 250{,}000$, $2.18\text{ KB/vector}$), while offloading $T_{\text{log}}$ to an asynchronous background queue preserves $T_{\text{storage}}(p_{99}) \le 20\text{ ms}$ under peak multi-door load.
+
+\section{Comparison with Current Solutions}
+
+Table~\ref{tab:proposed_comparison} contrasts our proposed system against the baseline Task~1 JSON prototype and alternative database/AI configurations considered during Phase~1 design.
+
+\begin{table}[H]
+\centering
+\caption{Comparison Between the Proposed System and Baseline / Alternative Designs.}
+\label{tab:proposed_comparison}
+\renewcommand{\arraystretch}{1.2}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Dimension} & \textbf{Task 1 JSON Prototype} & \textbf{AdaFace-IR50 + FAISS} & \textbf{SQLite WAL (A1)} & \textbf{Proposed (A2 + 3-Angle)} \\
+\midrule
+Model Size & 16.14\,MB & 176.92\,MB & 16.14\,MB & \textbf{16.14\,MB} \\
+AI Latency (CPU / GPU) & 82.7 / 19.2\,ms & 294.1\,ms (CPU) & 82.7 / 19.2\,ms & \textbf{82.7 / 19.2\,ms} \\
+Template Strategy & 5-frame centroid & Single / Multi & $K=3$ angles & \textbf{$K=3$ angles ($-15^\circ, 0^\circ, +15^\circ$)} \\
+Encryption at Rest & None (plaintext JSON) & Blocked by ANN & AES-256-GCM & \textbf{AES-256-GCM + AAD} \\
+Multi-Door Concurrency & Single process only & Dual-DB sync risk & Write-lock risk & \textbf{Full MVCC (0\% lock err)} \\
+Consent \& Hard Delete & Delete-all only & Ghost vector risk & Single-node ACID & \textbf{Per-user CASCADE + Audit} \\
+Operator UX & OpenCV + Terminal freeze & Backend only & Local script & \textbf{Separated Web \texttt{/enroll} \& \texttt{/verify}} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

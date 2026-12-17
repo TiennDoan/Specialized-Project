@@ -1,0 +1,103 @@
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=3.0cm,right=2.0cm]{geometry}
+
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{tcolorbox}
+\usepackage{listings}
+\usepackage{enumitem}
+\usepackage{soul}
+\usepackage{verbatim}
+\usepackage[normalem]{ulem}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage[lined,boxed,commentsnumbered]{algorithm2e}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{multicol}
+\usepackage{makecell}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{rotating}
+\usepackage{setspace}
+\usepackage{eso-pic}
+\usepackage{etoolbox}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+
+\usepackage[Glenn]{fncychap}
+\makeatletter
+\patchcmd{\@makechapterhead}{\vspace*{50\p@}}{\vspace*{10\p@}}{}{}
+\patchcmd{\@makeschapterhead}{\vspace*{50\p@}}{\vspace*{10\p@}}{}{}
+\makeatother
+
+% Code listing styling (compatible with Overleaf & local pdflatex without -shell-escape)
+\definecolor{codegreen}{rgb}{0.10,0.48,0.22}
+\definecolor{codegray}{rgb}{0.45,0.45,0.45}
+\definecolor{codepurple}{rgb}{0.52,0.12,0.62}
+\definecolor{codeblue}{rgb}{0.11,0.34,0.82}
+\definecolor{backcolour}{rgb}{0.97,0.98,0.99}
+
+\lstdefinestyle{codeStyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen}\itshape,
+    keywordstyle=\color{codeblue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    frame=single,
+    rulecolor=\color{black!20},
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=6pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=4,
+    aboveskip=10pt,
+    belowskip=10pt
+}
+\lstset{style=codeStyle}
+
+\newcommand\BackgroundPic{%
+\put(0,0){%
+\parbox[b][\paperheight]{\paperwidth}{%
+\vfill
+\centering
+\includegraphics[width=\paperwidth, height=\paperheight,%
+keepaspectratio]{image/background.png}%
+\vfill
+}}}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\numberwithin{equation}{section}
+\numberwithin{figure}{chapter}
+\numberwithin{table}{chapter}
+
+\captionsetup[figure]{labelfont={bf},font=small}
+\captionsetup[table]{labelfont={bf},font=small}
+
+\setcounter{secnumdepth}{3}
+\setcounter{tocdepth}{3}
+
+% Load hyperref last to prevent macro conflicts
+\usepackage{hyperref}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=black,
+    citecolor=blue!70!black,
+    urlcolor=blue!75!black,
+    pdftitle={Intranet FaceID: A Real-Time 1:1 Multi-Angle Facial Verification System with Encrypted PostgreSQL Storage},
+    pdfauthor={HCMUT Computer Science Project Team}
+}

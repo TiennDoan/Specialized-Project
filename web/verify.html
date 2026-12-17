@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Xác thực khuôn mặt 1:1 — Intranet FaceID</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      Intranet FaceID
+      <span class="badge green">LUỒNG XÁC THỰC 1:1 · FR-02</span>
+    </a>
+    <nav class="nav-links">
+      <a href="/enroll">← Cổng Đăng ký</a>
+      <a href="/verify" class="active">Xác thực 1:1</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="grid-verify">
+      <!-- Left: Door Terminal Camera & ID Input -->
+      <section class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h2 style="margin:0;">Trạm quét xác thực 1:1</h2>
+          <span id="camStatus" class="badge gray">Đang khởi tạo camera...</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 180px;gap:10px;">
+          <div class="field" style="margin-bottom:10px;">
+            <label for="claimedId">Nhập Mã người dùng (Claimed ID) *</label>
+            <input id="claimedId" type="text" placeholder="VD: 2352088" autocomplete="off" />
+          </div>
+          <div class="field" style="margin-bottom:10px;">
+            <label for="doorId">Mã cửa (door_id)</label>
+            <input id="doorId" type="text" value="LAPTOP-DEV-01" />
+          </div>
+        </div>
+
+        <div class="video-stage">
+          <video id="video" autoplay playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div class="video-overlay-bar">
+            <span id="hudMsg">Nhập Mã người dùng rồi bấm "Xác thực ngay" hoặc bật "Quét liên tục".</span>
+            <span id="hudYaw">Yaw: -- °</span>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button id="btnVerifyOnce" class="btn btn-primary">Xác thực ngay (Ghi log)</button>
+          <button id="btnToggleLive" class="btn btn-secondary">Bật quét liên tục (Live)</button>
+        </div>
+
+        <div id="verifyAlert" class="alert"></div>
+      </section>
+
+      <!-- Right: Verdict & Per-Angle Multi-Vector Breakdown -->
+      <section class="card">
+        <h2>Kết quả đối chiếu 1:1</h2>
+
+        <div id="verdictBox" class="verdict-box">
+          <div id="verdictTitle" class="verdict-title">CHỜ XÁC THỰC</div>
+          <div id="verdictSub" class="verdict-sub muted">Hệ thống so khớp Cosine với tối đa 3 góc (-15°, 0°, +15°)</div>
+        </div>
+
+        <div class="score-bars">
+          <div class="muted" style="display:flex;justify-content:space-between;">
+            <span>Điểm Cosine theo từng góc đã lưu (chọn <strong>max</strong>)</span>
+            <span id="threshLabel">Ngưỡng τ = 0.3372</span>
+          </div>
+
+          <div>
+            <div class="score-row-head">
+              <span>Góc -15°</span>
+              <span id="score-m15">--</span>
+            </div>
+            <div class="score-track">
+              <div id="bar-m15" class="score-fill" style="width:0%;"></div>
+              <div id="th-m15" class="score-thresh" style="left:33.72%;"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="score-row-head">
+              <span>Góc 0° (Nhìn thẳng)</span>
+              <span id="score-0">--</span>
+            </div>
+            <div class="score-track">
+              <div id="bar-0" class="score-fill" style="width:0%;"></div>
+              <div id="th-0" class="score-thresh" style="left:33.72%;"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="score-row-head">
+              <span>Góc +15°</span>
+              <span id="score-p15">--</span>
+            </div>
+            <div class="score-track">
+              <div id="bar-p15" class="score-fill" style="width:0%;"></div>
+              <div id="th-p15" class="score-thresh" style="left:33.72%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-chip">
+            <div class="k">Detect</div>
+            <div id="mDet" class="v">-- ms</div>
+          </div>
+          <div class="metric-chip">
+            <div class="k">Embed</div>
+            <div id="mEmb" class="v">-- ms</div>
+          </div>
+          <div class="metric-chip">
+            <div class="k">DB + AES</div>
+            <div id="mDb" class="v">-- ms</div>
+          </div>
+          <div class="metric-chip">
+            <div class="k">Tổng (≤300)</div>
+            <div id="mTotal" class="v">-- ms</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom: Recent Access Logs from PostgreSQL -->
+    <section class="card" style="margin-top:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <h2 style="margin:0;">Nhật ký xác thực gần nhất (<code>access_logs</code>)</h2>
+        <button id="btnRefreshLogs" class="btn btn-secondary btn-sm">Làm mới</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Cửa</th>
+              <th>Claimed ID</th>
+              <th>Điểm Cosine</th>
+              <th>Ngưỡng</th>
+              <th>Kết quả</th>
+              <th>DB (ms)</th>
+              <th>Tổng (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="logsBody">
+            <tr><td colspan="8" class="muted">Đang tải nhật ký...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/static/verify.js"></script>
+</body>
+</html>

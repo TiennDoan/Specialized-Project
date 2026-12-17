@@ -1,0 +1,103 @@
+\section{Biometric Verification Theory}
+
+\subsection{1:1 Verification vs. 1:N Identification}
+
+Biometric recognition operates in two fundamentally different modalities. In \textbf{1:1 Verification} (FR-02), a user presents both a claimed identity $u$ and a live biometric probe $\mathbf{p}$. The system retrieves only the stored template $\mathcal{T}_u$ associated with $u$ and evaluates whether $\mathbf{p}$ belongs to $u$. In \textbf{1:N Identification}, no identity is claimed; the system searches across all $N$ enrolled users to find the closest match exceeding a threshold $\tau$.
+
+Beyond constant $O(1)$ matching cost, 1:1 verification provides a decisive security advantage. Let $\text{FAR}_{1:1}$ denote the false accept probability of a single impostor comparison. Assuming independent impostor comparisons across $N$ gallery identities in 1:N mode, the probability that an unauthorized user falsely matches at least one enrolled identity grows as:
+\begin{equation}
+    \text{FAR}_{1:N} = 1 - \left(1 - \text{FAR}_{1:1}\right)^N \approx N \cdot \text{FAR}_{1:1} \quad (\text{for small } \text{FAR}_{1:1}).
+    \label{eq:far_1ton}
+\end{equation}
+For example, with $N = 1{,}000$ enrolled campus users and $\text{FAR}_{1:1} = 0.1\%$, an open 1:N terminal would suffer $\text{FAR}_{1:N} \approx 63.2\%$, rendering it unsafe for physical access control without substantially tightening $\tau$ at the cost of severe false rejections. Enforcing 1:1 verification keeps the operating FAR invariant to database growth.
+
+\subsection{Hypothesis Testing, Error Metrics, and Statistical Bounds}
+
+Formally, 1:1 verification is a binary hypothesis test on similarity score $s = S(\mathbf{p}, \mathcal{T}_u)$:
+\begin{itemize}[leftmargin=*]
+    \item $H_0$ (\textit{Impostor}): The live subject is \textbf{not} the claimed user $u$.
+    \item $H_1$ (\textit{Genuine}): The live subject \textbf{is} the claimed user $u$.
+\end{itemize}
+The decision rule accepts $H_1$ (\texttt{ACCEPT}) whenever $s \ge \tau$, and rejects (\texttt{REJECT}) otherwise. The four possible outcomes define the core biometric rates:
+\begin{align}
+    \text{FAR}(\tau) &= P(s \ge \tau \mid H_0), \label{eq:far} \\
+    \text{FRR}(\tau) &= P(s < \tau \mid H_1), \label{eq:frr} \\
+    \text{TAR}(\tau) &= 1 - \text{FRR}(\tau) = P(s \ge \tau \mid H_1). \label{eq:tar}
+\end{align}
+The \textbf{Equal Error Rate (EER)} is the error rate at the threshold $\tau_{\text{EER}}$ where $\text{FAR}(\tau_{\text{EER}}) = \text{FRR}(\tau_{\text{EER}})$, offering a single threshold-independent figure of merit for model comparison. In door access control, a False Accept (Type~I error) constitutes a physical security breach, whereas a False Reject (Type~II error) causes minor user inconvenience. Consequently, the Receiver Operating Characteristic (ROC) operating point is shifted toward a higher threshold $\tau > \tau_{\text{EER}}$ prioritizing low FAR.
+
+\paragraph{Statistical Resolution of LFW.} The standard Labeled Faces in the Wild (LFW)~\cite{huang2007lfw} verification protocol consists of 6,000 image pairs: 3,000 genuine and 3,000 impostor. Because one false accept corresponds to $1/3{,}000 = 0.033\%$, a criterion stated as ``$\text{FAR} \le 0.01\%$ on LFW'' empirically means \textit{zero false accepts out of 3,000 impostor pairs}. By the one-sided Clopper--Pearson 95\% confidence bound (approximated by the Rule of Three), observing 0 errors in $n$ independent trials establishes an upper confidence bound of:
+\begin{equation}
+    \text{FAR}_{95\%} = 1 - 0.05^{1/n} \approx \frac{3}{n} = \frac{3}{3{,}000} = 0.1\%.
+    \label{eq:clopper_pearson}
+\end{equation}
+Similarly, the normal-approximation 95\% confidence interval for TAR on $n = 3{,}000$ genuine pairs is $\hat{p} \pm 1.96\sqrt{\hat{p}(1-\hat{p})/n} \approx 98.13\% \pm 0.49\%$. Crucially, Equation~\eqref{eq:clopper_pearson} also implies that a small live webcam campaign of $n \approx 5\text{--}10$ impostor trials cannot certify low FAR; it serves instead as an empirical domain-shift sanity check complementing LFW.
+
+\section{Face Detection and Geometric Alignment}
+
+\subsection{Depthwise Separable Convolutions}
+
+Both SCRFD-500M and MobileFaceNet achieve real-time throughput through \textbf{depthwise separable convolutions}~\cite{sandler2018mobilenetv2}. Whereas a standard $k \times k$ convolution mapping $C_{\text{in}}$ to $C_{\text{out}}$ channels over a feature map of spatial size $H \times W$ requires $k^2 C_{\text{in}} C_{\text{out}} H W$ multiply-accumulate operations, factorizing it into a per-channel $k \times k$ depthwise convolution followed by a $1 \times 1$ pointwise convolution reduces computation by the factor:
+\begin{equation}
+    \frac{\text{FLOPs}_{\text{DS}}}{\text{FLOPs}_{\text{std}}} = \frac{k^2 C_{\text{in}} H W + C_{\text{in}} C_{\text{out}} H W}{k^2 C_{\text{in}} C_{\text{out}} H W} = \frac{1}{C_{\text{out}}} + \frac{1}{k^2}.
+    \label{eq:dw_sep}
+\end{equation}
+For typical parameters $k = 3$ and $C_{\text{out}} = 128$, this ratio is $\approx 0.119$, yielding an $\sim 8.4\times$ computational reduction with minimal accuracy degradation.
+
+\subsection{SCRFD Anchor Decoding and Non-Maximum Suppression}
+
+SCRFD (\textit{Sample and Computation Redistribution for Efficient Face Detection})~\cite{guo2022scrfd} is a single-stage Feature Pyramid Network (FPN) detector. Given a $640 \times 640$ letterboxed RGB input normalized by $\tilde{x} = (x - 127.5)/128.0$, the network predicts nine output tensors across three pyramid strides $S \in \{8, 16, 32\}$, producing $80\times 80$, $40\times 40$, and $20\times 20$ spatial grids with 2 anchors per cell ($16{,}800$ total candidate anchors). For an anchor centered at $(c_x, c_y) = (j S, i S)$, the network outputs a sigmoid confidence score $p \in [0, 1]$, four edge distances $(l, t, r, b)$, and five landmark offsets $\{(\delta x_k, \delta y_k)\}_{k=1}^{5}$ in stride units, decoded back to original frame coordinates via the letterbox scale factor $s_{\text{det}}$:
+\begin{equation}
+    \begin{aligned}
+        x_1 &= (c_x - l S)/s_{\text{det}}, & y_1 &= (c_y - t S)/s_{\text{det}}, \\
+        x_2 &= (c_x + r S)/s_{\text{det}}, & y_2 &= (c_y + b S)/s_{\text{det}}, \\
+        x^{\text{kp}}_k &= (c_x + \delta x_k S)/s_{\text{det}}, & y^{\text{kp}}_k &= (c_y + \delta y_k S)/s_{\text{det}}.
+    \end{aligned}
+    \label{eq:scrfd_decode}
+\end{equation}
+Candidates with $p < 0.45$ are discarded, and overlapping detections are consolidated via greedy \textbf{Non-Maximum Suppression (NMS)} using Intersection over Union $\text{IoU}(A, B) = |A \cap B| / (|A| + |B| - |A \cap B|)$ with threshold $0.40$.
+
+\subsection{4-DoF Similarity Alignment with LMEDS}
+
+Recognition backbones are trained on canonically aligned $112 \times 112$ face crops where the five landmarks (left eye, right eye, nose tip, left and right mouth corners) lie at fixed ArcFace template coordinates $\mathbf{p}'_k$. Rather than using a 6-DoF full affine transformation---which permits shear and anisotropic scaling that distort identity-bearing facial geometry---alignment estimates a 4-DoF \textbf{similarity transform} (uniform scale $s$, rotation $\theta$, translation $t_x, t_y$):
+\begin{equation}
+    \begin{bmatrix} x' \\ y' \end{bmatrix}
+    = \begin{bmatrix} a & -b & t_x \\ b & a & t_y \end{bmatrix}
+    \begin{bmatrix} x \\ y \\ 1 \end{bmatrix},
+    \qquad a = s\cos\theta,\; b = s\sin\theta.
+    \label{eq:similarity}
+\end{equation}
+With five landmarks yielding 10 linear equations for 4 unknowns, standard least squares is sensitive to a single occluded or noisy landmark. Our pipeline therefore employs \textbf{Least Median of Squares (LMEDS)}~\cite{rousseeuw1984lmeds}:
+\begin{equation}
+    \boldsymbol{\beta}^* = \arg\min_{\boldsymbol{\beta}} \operatorname{median}_{k \in \{1..5\}} \left\| \mathbf{p}'_k - M(\boldsymbol{\beta})\tilde{\mathbf{p}}_k \right\|_2^2,
+    \label{eq:lmeds}
+\end{equation}
+which achieves a theoretical 50\% breakdown point without requiring a hand-tuned RANSAC inlier threshold, followed by inverse bilinear warping to $112 \times 112$.
+
+\section{Angular Margin Metric Learning and Hyperspherical Embeddings}
+
+\textbf{MobileFaceNet}~\cite{chen2018mobilefacenets} adapts MobileNetV2 inverted residual bottlenecks for face verification by replacing Global Average Pooling (GAP) with a \textbf{Global Depthwise Convolution (GDConv)} layer $y_c = \sum_{i,j} K_c(i,j)\,X_c(i,j)$, allowing the network to learn higher spatial importance weights for discriminative central facial regions (eyes and nose) than peripheral pixels. Our chosen checkpoint (\texttt{w600k\_mbf}) is pretrained by InsightFace on WebFace600K ($\sim 600{,}000$ identities)~\cite{zhu2021webface260m} using \textbf{ArcFace} additive angular margin loss~\cite{deng2019arcface}:
+\begin{equation}
+    \mathcal{L}_{\text{ArcFace}} = -\log \frac{e^{s \cos(\theta_{y_i} + m)}}{e^{s \cos(\theta_{y_i} + m)} + \sum_{j \ne y_i} e^{s \cos \theta_j}},
+    \label{eq:arcface}
+\end{equation}
+where both feature vectors and class weight prototypes are L2-normalized, $s$ is a hypersphere scale factor (typically 64), and $m$ is an angular margin penalty (typically $0.5\text{ rad} \approx 28.6^\circ$). Removing the classification head at inference yields an open-set feature extractor mapping aligned faces onto the 511-dimensional unit hypersphere $\mathbb{S}^{511}$:
+\begin{equation}
+    \mathbf{e} = \frac{\mathbf{f}}{\|\mathbf{f}\|_2} \in \mathbb{S}^{511} \subset \mathbb{R}^{512}.
+    \label{eq:l2norm}
+\end{equation}
+For unit vectors $\mathbf{u}, \mathbf{v} \in \mathbb{S}^{511}$, cosine similarity reduces to a 512-element dot product $\cos(\mathbf{u}, \mathbf{v}) = \mathbf{u}^\top \mathbf{v}$ and is monotonically equivalent to squared Euclidean distance:
+\begin{equation}
+    \|\mathbf{u} - \mathbf{v}\|_2^2 = \|\mathbf{u}\|_2^2 + \|\mathbf{v}\|_2^2 - 2\mathbf{u}^\top\mathbf{v} = 2 - 2\cos(\mathbf{u}, \mathbf{v}).
+    \label{eq:cos_euclid}
+\end{equation}
+Thus, $\tau = 0.3372$ corresponds to Euclidean distance $d \approx 1.151$ and geodesic angle $\theta = \arccos(0.3372) \approx 70.3^\circ$. Notably, in $d = 512$ dimensions, two isotropic random unit vectors are nearly orthogonal with cosine distribution approximately $\mathcal{N}(0, 1/d)$, giving standard deviation $\sigma = 1/\sqrt{512} \approx 0.0442$. A decision threshold of $0.3372$ therefore lies approximately $7.6\sigma$ above the random baseline, explaining why it achieves zero false accepts across 3,000 LFW impostor pairs despite appearing numerically modest.
+
+\section{Authenticated Encryption and Regulatory Foundations}
+
+To protect biometric templates at rest in compliance with Vietnam Decree~13/2023/ND-CP~\cite{decree13_2023}, our storage layer applies \textbf{AES-256-GCM}~\cite{nist2007gcm}---an Authenticated Encryption with Associated Data (AEAD) cipher. Given a 256-bit secret key $K$, a unique 96-bit (12-byte) random nonce $N$, plaintext vector bytes $P$, and context-binding Associated Authenticated Data $A$, AES-256-GCM produces a ciphertext $C$ of identical length to $P$ plus a 128-bit (16-byte) authentication tag $T$:
+\begin{equation}
+    (C, T) = \operatorname{AES-256-GCM\_Enc}(K, N, P, A).
+    \label{eq:aes_gcm}
+\end{equation}
+During decryption, any single-bit modification to $C$, $N$, $T$, or $A$ causes tag verification to fail immediately. Binding $A$ to the owning $(user\_id, model\_version, embedding\_id)$ tuple prevents a compromised database administrator from covertly swapping an attacker's encrypted embedding into another user's database row. Combined with PostgreSQL~16 ACID transactions~\cite{postgresql16} and cascading foreign keys (\texttt{ON DELETE CASCADE}), this satisfies the core legal mandates of Decree~13/2023/ND-CP: informed consent recording, data minimization (no raw face images persisted), confidentiality and integrity at rest, verifiable Right to Erasure, and non-repudiable administrative auditing.

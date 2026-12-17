@@ -1,0 +1,7 @@
+Pipeline,Latency (ms),FPS,EER (%),Best Threshold,Target FPR Threshold,TAR @ FPR<=0.01% (%)
+yunet + mobilefacenet,46.08,21.7,3.9,0.119,0.3264,93.87
+scrfd_500m + mobilefacenet,82.72,12.09,0.4,0.2021,0.3372,98.13
+scrfd_500m + adaface_ir18,160.24,6.24,0.6,0.2061,0.2813,98.33
+scrfd_500m + adaface_ir50,294.11,3.4,0.3,0.1632,0.2565,99.47
+scrfd_2.5g + adaface_ir18,261.6,3.82,0.57,0.2055,0.2835,98.47
+scrfd_2.5g + adaface_ir50,393.89,2.54,0.03,0.2071,0.242,99.53

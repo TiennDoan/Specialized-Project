@@ -1,0 +1,13 @@
+arch,format,scale_users,k_angles,concurrency,op_type,cache_state,p50_ms,p95_ms,p99_ms,pg_ram_mb,py_rss_mb,disk_mb,errors,status
+A2_pg16_sync_log,fp32+aes,100,3,1,verify_1to1,warm,4.512,6.426,8.114,33.89,58.01,1.27,0,PASS
+A2_pg16_sync_log,fp32+aes,100,3,10,verify_1to1,warm,10.463,14.919,19.884,44.94,58.01,1.27,0,PASS
+A2_pg16_sync_log,fp32+aes,100,3,50,verify_1to1,warm,59.693,67.754,71.734,82.23,58.01,1.27,0,FAIL
+A2_pg16_sync_log,fp32+aes,5000,3,1,verify_1to1,warm,5.899,9.646,13.25,134.5,63.2,48.86,0,PASS
+A2_pg16_sync_log,fp32+aes,5000,3,10,verify_1to1,warm,12.142,15.714,18.726,134.4,63.2,48.86,0,PASS
+A2_pg16_sync_log,fp32+aes,5000,3,50,verify_1to1,warm,67.706,82.847,88.588,138.3,63.2,48.86,0,FAIL
+A2_pg16_async_log,fp32+aes,100,3,1,verify_1to1,warm,2.266,3.415,4.427,82.46,60.66,50.46,0,PASS
+A2_pg16_async_log,fp32+aes,100,3,10,verify_1to1,warm,7.783,10.907,15.804,95.85,60.66,50.46,0,PASS
+A2_pg16_async_log,fp32+aes,100,3,50,verify_1to1,warm,42.274,50.603,55.777,131.2,60.66,50.46,0,FAIL
+A2_pg16_async_log,fp32+aes,5000,3,1,verify_1to1,warm,2.372,3.463,4.385,181.0,65.07,95.63,0,PASS
+A2_pg16_async_log,fp32+aes,5000,3,10,verify_1to1,warm,7.966,11.416,13.693,182.3,65.07,95.63,0,PASS
+A2_pg16_async_log,fp32+aes,5000,3,50,verify_1to1,warm,44.539,60.408,69.332,185.9,65.07,95.63,0,FAIL

@@ -1,0 +1,64 @@
+\section{Background and Motivation}
+
+Access control in university campuses, research laboratories, and corporate intranets has traditionally relied on possession-based or knowledge-based authenticators such as RFID proximity cards, magnetic badges, or PIN keypads. Although inexpensive to deploy, these mechanisms suffer from well-known operational vulnerabilities: cards are frequently lost, forgotten, or shared among peers (buddy punching), while PIN codes are easily shoulder-surfed. Biometric authentication---particularly facial verification---offers a contactless, rapid, and non-transferable alternative suited to high-throughput doors during class transitions or shift changes.
+
+Despite the maturity of modern deep facial recognition models, deploying facial biometrics inside an organizational intranet presents three intersecting engineering challenges:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Regulatory and Privacy Compliance:} Under Vietnam Government Decree No.~13/2023/ND-CP on Personal Data Protection~\cite{decree13_2023}, biometric identifiers are classified as \textit{sensitive personal data}. Offloading live webcam frames to third-party cloud recognition APIs introduces external data exposure, recurring operational fees, and network outage risk. Self-hosted on-premise deployment is therefore essential, accompanied by explicit consent tracking, data minimization (storing numerical embeddings rather than raw facial photographs), encryption at rest, and verifiable hard deletion (\textit{Right to Erasure}).
+    \item \textbf{Real-Time Edge Efficiency:} A responsive door terminal must complete face detection, geometric alignment, deep feature extraction, database lookup, decryption, and similarity matching within a strict end-to-end budget of $300\text{ ms}$ while fitting comfortably within commodity hardware memory constraints ($\le 500\text{ MB}$ total system RAM). Heavyweight models such as ResNet-50 or AdaFace-IR50~\cite{kim2022adaface} achieve high benchmark accuracy at the expense of $\sim 177\text{ MB}$ model weights and near-$300\text{ ms}$ CPU latency, leaving negligible headroom for database I/O and intranet transport.
+    \item \textbf{Deployment Reliability and Operational Separation:} Popular research toolkits such as the Python \texttt{insightface} package require native C++ / Cython compilation toolchains that routinely fail on Windows workstations. Furthermore, combining administrative user enrollment and erasure into the same operator interface as a physical door verification kiosk violates the principle of least privilege and degrades usability.
+\end{enumerate}
+
+Motivated by these constraints, this project designs, implements, and rigorously benchmarks \textbf{Intranet FaceID}---a self-contained, real-time 1:1 facial verification system running locally on ONNX Runtime~\cite{onnxruntime} and PostgreSQL~16~\cite{postgresql16}, engineered from the ground up for low latency, multi-angle robustness, and Decree~13/2023/ND-CP compliance.
+
+\section{Problem Statement and Requirements}
+
+The objective of this project is to build an end-to-end intranet facial access control prototype covering three core functional workflows:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{FR-01 (Quality-Gated Multi-Angle Enrollment):} Register a student, faculty member, or administrator by recording identity metadata and explicit biometric consent, guiding the subject to capture $K = 3$ pose-distinct facial templates at yaw angles $-15^\circ$, $0^\circ$, and $+15^\circ$, validating vector invariants, encrypting the templates, and committing them atomically to a relational database.
+    \item \textbf{FR-02 (Real-Time 1:1 Facial Verification):} Given a claimed \texttt{user\_id} and a live webcam frame, retrieve only that user's active encrypted templates matching the active \texttt{model\_version}, decrypt them in memory, compute $\max$ cosine similarity across the $K = 3$ stored angles, return a clear \texttt{ACCEPT} or \texttt{REJECT} decision against a calibrated threshold $\tau$, and log the event to an immutable access trail.
+    \item \textbf{Admin CRUD and Lifecycle Compliance:} Support atomic template updates (re-enrollment), immediate account suspension or revocation (\texttt{suspended}/\texttt{revoked}), verifiable hard deletion cascading across all biometric templates while preserving audit trails, and strict isolation across model versions.
+\end{itemize}
+
+To prevent post-hoc metric rationalization, all non-functional requirements (NFRs) were pre-committed prior to system benchmarking, as summarized in Table~\ref{tab:nfr_targets}.
+
+\begin{table}[H]
+\centering
+\caption{Pre-committed Non-Functional Requirements (NFRs) for Intranet FaceID.}
+\label{tab:nfr_targets}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\textwidth}{@{}llX@{}}
+\toprule
+\textbf{ID} & \textbf{Target Metric} & \textbf{Engineering Rationale} \\
+\midrule
+NFR-1 & $\text{TAR} \ge 99\%$ @ $\text{FAR} \le 0.1\%$ & High genuine usability while keeping security breach risk below 1 in 1,000 impostor attempts. \\
+NFR-2 & $\text{EER} < 1.5\%$ & Ensures strong intrinsic class separability on standard unconstrained benchmarks (LFW). \\
+NFR-3 & End-to-End Latency $\le 300\text{ ms}$ & Total budget covering network RTT, AI inference (detect + align + embed), DB read, decryption, and match. \\
+NFR-4 & Storage $p_{99} \le 20\text{ ms}$ @ 10 threads & Keeps database lookup, decryption, and matching deterministic under peak multi-door concurrency. \\
+NFR-5 & Total System RAM $\le 500\text{ MB}$ & Combined AI runtime and PostgreSQL footprint suitable for modest intranet servers or edge hosts. \\
+NFR-6 & Model Footprint $\le 15\text{ MB}$ & Compact ONNX weights for fast startup, low memory consumption, and easy intranet distribution. \\
+NFR-7 & Storage Error $|\Delta s|_{\max} < 10^{-3}$ & Serialization or encryption must not perturb cosine similarity or flip decisions near threshold $\tau$. \\
+NFR-8 & Decree 13/2023/ND-CP Compliance & Consent tracking, no raw face images in DB, AES-256-GCM at rest, ACID hard delete, and audit logs. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Scope and Design Boundaries}
+
+Two deliberate architectural boundaries shape our design:
+\begin{enumerate}[leftmargin=*]
+    \item \textbf{Strict 1:1 Verification Only (No 1:N Identification):} In accordance with FR-02 and team alignment, every verification request supplies a claimed \texttt{user\_id}. Eliminating 1:N global search prevents the linear false-accept escalation $\text{FAR}_{1:N} \approx N \cdot \text{FAR}_{1:1}$ as the directory grows to thousands of users, keeps database lookup $O(\log N)$ via standard B-Tree indexing, removes the 55--545\,MB RAM overhead of in-memory HNSW graphs, and enables application-level AES-256-GCM encryption directly on stored embeddings.
+    \item \textbf{Liveness / Anti-Spoofing Deferred to Phase~2:} The current system operates on standard RGB laptop webcams without presentation attack detection (PAD). Printed photographs or high-resolution smartphone screens displaying an enrolled user's face can currently spoof the pipeline. This limitation is explicitly acknowledged and scheduled for Phase~2 integration (e.g., active blink/head-turn challenges, passive miniFASNet models, or IR/depth sensors).
+\end{enumerate}
+
+\section{Contributions and Report Organization}
+
+The concrete engineering contributions delivered in this project are:
+\begin{itemize}[leftmargin=*]
+    \item A dependency-light, GPU-enforced ONNX Runtime inference engine (\texttt{SCRFD-500M} + 5-point LMEDS alignment + \texttt{MobileFaceNet}) written solely in NumPy and OpenCV, independently validated on all 6,000 LFW pairs to reproduce the offline Colab benchmark exactly.
+    \item A roll- and scale-invariant 5-landmark yaw estimator and Laplacian sharpness quality gate enabling automated $K = 3$ multi-angle template enrollment ($-15^\circ$, $0^\circ$, $+15^\circ$) with $\max$-cosine 1:1 matching.
+    \item A memory-tuned PostgreSQL~16 storage engine (Option~A2) with a normalized five-table schema, a reusable \texttt{FaceRepository} interface contract, Storage Gate invariants, AAD-bound AES-256-GCM encryption, and optional asynchronous access logging.
+    \item A FastAPI web server exposing two strictly separated offline-capable interfaces---an Enrollment Portal (\texttt{/enroll}) and a 1:1 Verification Terminal (\texttt{/verify})---alongside a comprehensive automated ACID/API test suite (14 tests) and quantitative storage benchmarks.
+\end{itemize}
+
+The remainder of this report is organized as follows. Chapter~2 establishes the mathematical, biometric, and cryptographic preliminaries. Chapter~3 surveys related detection, recognition, template, and storage architectures. Chapter~4 details our proposed system architecture, algorithms, and design trade-offs. Chapter~5 documents the concrete implementation across AI, storage, and web layers. Chapter~6 presents empirical evaluations across LFW, PostgreSQL concurrency, cryptography, and automated ACID verification. Finally, Chapter~7 concludes with key findings, honest limitations, and a roadmap for Phase~2.

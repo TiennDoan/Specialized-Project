@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Intranet FaceID — Chọn luồng làm việc</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">
+      Intranet FaceID
+      <span class="badge">PostgreSQL 16 (A2) · 3-Angle 1:1</span>
+    </a>
+    <nav class="nav-links">
+      <a href="/enroll">Đăng ký khuôn mặt</a>
+      <a href="/verify">Xác thực 1:1</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div class="card">
+      <h2>Trạng thái hệ thống</h2>
+      <div id="healthInfo" class="muted">Đang kiểm tra kết nối AI &amp; PostgreSQL...</div>
+    </div>
+
+    <div class="portal-grid">
+      <a class="portal-card" href="/enroll">
+        <div>
+          <span class="badge">FR-01 · ENROLLMENT PORTAL</span>
+          <h2>Luồng Đăng ký khuôn mặt</h2>
+          <p>
+            Nhập thông tin người dùng, xác nhận đồng ý sinh trắc (Nghị định 13/2023/NĐ-CP),
+            quét đủ 3 góc mặt <strong>-15° / 0° / +15°</strong> và lưu mã hóa AES-256-GCM vào PostgreSQL.
+            Hỗ trợ thu hồi quyền và xóa cứng (Right to Erasure).
+          </p>
+        </div>
+        <span class="badge green" style="width: fit-content;">Mở cổng Đăng ký →</span>
+      </a>
+
+      <a class="portal-card" href="/verify">
+        <div>
+          <span class="badge green">FR-02 · 1:1 VERIFICATION TERMINAL</span>
+          <h2>Luồng Xác thực khuôn mặt 1:1</h2>
+          <p>
+            Giao diện trạm mở cửa độc lập: nhập mã người dùng (<code>user_id</code>),
+            so khớp Cosine <code>max</code> trên 3 vector góc đã lưu, hiển thị rõ kết quả
+            <strong>ACCEPT / REJECT</strong>, độ trễ và nhật ký <code>access_logs</code>.
+          </p>
+        </div>
+        <span class="badge" style="width: fit-content;">Mở trạm Xác thực →</span>
+      </a>
+    </div>
+  </main>
+
+  <script>
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((d) => {
+        document.getElementById("healthInfo").innerHTML = `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;">
+            <span class="badge green">Thiết bị AI: ${d.device}</span>
+            <span class="badge">CSDL: ${d.storage}</span>
+            <span class="badge">Định dạng: ${d.vector_format}${d.encrypt_vectors ? " + AES-256-GCM" : ""}</span>
+            <span class="badge gray">Model: ${d.model_version}</span>
+            <span class="badge gray">Ngưỡng τ = ${d.threshold_tau} (${d.aggregation_mode}, K=${d.expected_k})</span>
+            <span class="badge">Đã đăng ký: ${d.enrolled_users} người</span>
+          </div>`;
+      })
+      .catch(() => {
+        document.getElementById("healthInfo").textContent = "Không kết nối được backend.";
+      });
+  </script>
+</body>
+</html>
