@@ -604,7 +604,11 @@ def main():
                     )
                     matched_emb_id = matched.embedding_id
                     pose_tag = f" @{matched.pose_bin:+d}d" if matched.pose_bin is not None else ""
-                    if score >= threshold:
+                    if score >= threshold and FaceRepository.templates_due_for_reenroll(cached_templates):
+                        # Same reminder as web /verify: access granted, templates older than 6 months.
+                        status = f"MATCH: {claimed_id} ({score:.4f}{pose_tag}) - re-enroll due: press E"
+                        color = (0, 200, 255)
+                    elif score >= threshold:
                         status, color = f"MATCH: {claimed_id} ({score:.4f}{pose_tag})", (0, 220, 0)
                     else:
                         status, color = f"REJECT: not {claimed_id} ({score:.4f}{pose_tag})", (0, 0, 255)

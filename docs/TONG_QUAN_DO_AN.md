@@ -163,6 +163,34 @@ Thay vì chỉ gộp 1 vector trung bình (centroid), hệ thống đã nâng c�
 - `POST /api/verify/frame` — Xác thực 1:1 cho 1 khung hình + ghi `access_logs` tùy chọn.
 - `GET /api/users`, `PATCH /api/users/{user_id}/status`, `DELETE /api/users/{user_id}` — Quản trị user & Right to Erasure.
 - `GET /api/logs` — Tra cứu nhật ký xác thực gần nhất.
+- `POST /api/reenroll/start` — Bắt đầu phiên cập nhật 3 góc bằng `reenroll_token` (xem mục 3.5).
+
+### 3.5. Nhắc đăng ký lại khuôn mặt sau 6 tháng
+
+**Mục đích:** khuôn mặt thay đổi theo thời gian (tóc, cân nặng, tuổi), nên mẫu cũ dần khớp kém hơn. Sau 6 tháng, hệ thống nhắc user chụp lại 3 góc để thay toàn bộ vector.
+
+**Cách hoạt động:**
+- **Tuổi của bộ mẫu** = thời điểm tạo (`face_embeddings.created_at`) của vector cũ nhất. Khi ghi đè, vector cũ bị xóa và vector mới được chèn với `created_at` mới, nên **không cần thêm cột hay sửa schema**.
+- **Ngưỡng:** `TEMPLATE_MAX_AGE_DAYS = 180` ngày (`storage/config.py`).
+- **Chỉ nhắc, không chặn:** khi xác thực **ACCEPT** mà bộ mẫu quá 180 ngày, kết quả vẫn là `ACCEPT` (vẫn mở cửa), chỉ bật thêm cờ `reenroll_required`. REJECT hay các kết quả khác không bao giờ có lời nhắc.
+- **Trên web (`/verify`):** khung kết quả chuyển màu vàng, kèm thông báo "Khuôn mặt đã đăng ký quá 6 tháng, nên cập nhật lại 3 góc." và nút **"Cập nhật khuôn mặt"**.
+- **Mã cập nhật (`reenroll_token`):** chỉ được cấp sau khi xác thực thành công, dùng **một lần**, hết hạn sau **300 giây**, gắn với đúng `user_id` đó. Nút dẫn tới `/enroll?reenroll=<token>`: form thông tin bị ẩn vì hồ sơ đã có; trang dùng lại toàn bộ cổng chất lượng và chống giả mạo của luồng đăng ký.
+- **Chống tráo người:** trong phiên cập nhật, mỗi khung chụp phải **khớp với mẫu cũ** (cosine ≥ τ). Nếu không khớp, khung bị bỏ và hiện thông báo "Khuôn mặt không khớp với người đã xác thực". Người khác không thể chen vào thay mặt sau khi chủ tài khoản đã xác thực.
+- **Ghi đè:** đủ 3 góc thì `update_user_embeddings(..., reason="periodic_reenroll")` thay 3 vector trong **một transaction**: khóa dòng user, xóa vector cũ, chèn vector mới. Hồ sơ (tên, vai trò, consent) giữ nguyên. Audit ghi `UPDATE_EMBEDDINGS` với `reason = periodic_reenroll`.
+- **Ứng dụng OpenCV:** khi khớp mà mẫu đã cũ, hiện chữ vàng `MATCH ... - re-enroll due: press E`. Phím E dùng luồng ghi đè sẵn có. Chế độ JSON không lưu thời điểm tạo nên không bao giờ nhắc.
+
+**Hạn chế:** nếu mặt thay đổi nhiều đến mức không còn khớp mẫu cũ (REJECT), user không tự cập nhật được và phải nhờ quản trị ghi đè ở `/enroll` (ô "Ghi đè template mới").
+
+**Cách kiểm thử:**
+1. Tự động: `.\.venv\Scripts\pytest.exe -v` (cần Docker). Hai test liên quan là `test_pg_reenroll_reminder_after_max_age` và `test_periodic_reenroll_reminder_and_replace`.
+2. Bằng tay. Vì không thể đợi 6 tháng, ta "làm cũ" mẫu bằng SQL:
+   - Đăng ký user thử `SV_TEST` ở `/enroll`.
+   - Làm cũ mẫu: `docker exec faceid_postgres psql -U faceid -d faceid_db -c "UPDATE face_embeddings SET created_at = NOW() - INTERVAL '181 days' WHERE user_id = 'SV_TEST';"`
+   - Vào `/verify`, nhập `SV_TEST`. Kết quả phải là ACCEPT màu vàng, có nút "Cập nhật khuôn mặt".
+   - Bấm nút, chụp lại 3 góc, rồi xác thực lại: lời nhắc phải biến mất.
+   - Thử tráo người: một người khác đứng trước camera khi đang chụp lại. Hệ thống không được lấy mẫu.
+   - Kiểm tra `created_at` đã mới: `docker exec faceid_postgres psql -U faceid -d faceid_db -c "SELECT pose_bin, created_at FROM face_embeddings WHERE user_id = 'SV_TEST';"`
+   - Dọn dẹp: bấm "Xóa cứng" `SV_TEST` trong danh sách người dùng ở `/enroll`.
 
 ---
 
