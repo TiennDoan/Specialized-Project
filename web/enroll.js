@@ -18,6 +18,13 @@ const yawNeedle = document.getElementById("yawNeedle");
 const usersBody = document.getElementById("usersBody");
 
 let activeSessionId = null;
+// Periodic re-enrollment link from /verify: the profile already exists, only the 3 angles are re-captured.
+const reenrollToken = new URLSearchParams(location.search).get("reenroll");
+if (reenrollToken) {
+  form.querySelectorAll(".field, .check-row").forEach((el) => (el.style.display = "none"));
+  form.querySelectorAll("input, select").forEach((el) => (el.required = false));
+  btnStart.textContent = "Bắt đầu cập nhật 3 góc";
+}
 let polling = false;
 let timerId = null;
 
@@ -183,10 +190,10 @@ form.addEventListener("submit", async (e) => {
   };
 
   try {
-    const res = await fetch("/api/enroll/start", {
+    const res = await fetch(reenrollToken ? "/api/reenroll/start" : "/api/enroll/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(reenrollToken ? { token: reenrollToken } : payload),
     });
     const data = await res.json();
     if (!res.ok) {

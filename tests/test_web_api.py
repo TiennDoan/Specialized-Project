@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from storage import EMB_DIM, PostgresFaceRepository, StorageSettings, load_storage_settings
+from storage import EMB_DIM, EmbeddingInput, PostgresFaceRepository, StorageSettings, UserInfo, load_storage_settings
 from web_app import create_app
 
 
@@ -297,3 +297,78 @@ def test_face_at_edge_is_not_scored_for_liveness(api_env):
         client.delete(f"/api/enroll/{sid}")
     finally:
         stub.next_bbox = [60.0, 40.0, 220.0, 200.0]
+
+
+def test_periodic_reenroll_reminder_and_replace(api_env):
+    client, stub, repo = api_env
+    rng = np.random.default_rng(909)
+    uid = f"__web_{uuid.uuid4().hex[:8]}"
+    jpg = _make_jpeg_bytes()
+    stub.next_faces = True
+    stub.next_live_score = 0.99
+    stub.next_sharpness = 140.0
+    old = {b: _rand_unit(rng) for b in (-15, 0, 15)}
+    repo.enroll_user(
+        UserInfo(user_id=uid, full_name="Reenroll User", consent_signed=True),
+        [EmbeddingInput(vector=old[b], pose_bin=b) for b in (-15, 0, 15)],
+        model_version="scrfd500m_mbf_w600k_v1",
+    )
+
+    def verify(vec):
+        stub.next_emb, stub.next_yaw = vec, 0.0
+        return client.post(
+            "/api/verify/frame",
+            data={"claimed_user_id": uid, "log_event": "false"},
+            files={"file": ("p.jpg", jpg, "image/jpeg")},
+        ).json()
+
+    fresh = verify(old[0])
+    assert fresh["verdict"] == "ACCEPT" and fresh["reenroll_required"] is False and fresh["reenroll_token"] is None
+
+    with repo.pool.connection() as conn:
+        with conn.transaction():
+            conn.execute(
+                "UPDATE face_embeddings SET created_at = NOW() - INTERVAL '181 days' WHERE user_id = %s", (uid,)
+            )
+
+    due = verify(old[0])
+    assert due["verdict"] == "ACCEPT"  # reminder only, access still granted
+    assert due["reenroll_required"] is True
+    assert due["message"] == f"Xác thực thành công cho {uid}. Khuôn mặt đã đăng ký quá 6 tháng, nên cập nhật lại 3 góc."
+    token = due["reenroll_token"]
+
+    assert client.post("/api/reenroll/start", json={"token": "bogus"}).status_code == 403
+    start = client.post("/api/reenroll/start", json={"token": token})
+    assert start.status_code == 200 and start.json()["user_id"] == uid
+    sid = start.json()["session_id"]
+    assert client.post("/api/reenroll/start", json={"token": token}).status_code == 403  # single use
+
+    # Someone else in front of the camera: no bin is captured
+    stub.next_emb, stub.next_yaw = _rand_unit(rng), 0.0
+    swap = client.post(
+        "/api/enroll/frame", data={"session_id": sid}, files={"file": ("f.jpg", jpg, "image/jpeg")}
+    ).json()
+    assert swap["just_captured_bin"] is None
+    assert swap["gate_reason"] == "Khuôn mặt không khớp với người đã xác thực"
+
+    # Same person, slightly changed face: 3 angles replace the old templates
+    new = {}
+    for i, b in enumerate((-15, 0, 15)):
+        if i > 0:
+            time.sleep(0.37)
+        v = old[b] + 0.3 * _rand_unit(rng)
+        new[b] = v / np.linalg.norm(v)
+        stub.next_emb, stub.next_yaw = new[b], float(b)
+        body = client.post(
+            "/api/enroll/frame", data={"session_id": sid}, files={"file": ("f.jpg", jpg, "image/jpeg")}
+        ).json()
+        assert body["just_captured_bin"] == b
+        assert body["completed"] is (i == 2)
+
+    status, loaded = repo.get_user_embeddings(uid, "scrfd500m_mbf_w600k_v1")
+    assert status == "OK" and len(loaded) == 3
+    assert all(np.allclose(t.vector, new[t.pose_bin], atol=1e-5) for t in loaded)
+    after = verify(new[0])
+    assert after["verdict"] == "ACCEPT" and after["reenroll_required"] is False
+    # Profile kept: name unchanged
+    assert any(u["user_id"] == uid and u["full_name"] == "Reenroll User" for u in client.get("/api/users").json()["users"])

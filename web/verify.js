@@ -101,6 +101,10 @@ function renderResult(d) {
     drawColor = "#22c55e";
     const poseTxt = d.matched_pose_bin !== null ? ` @ ${d.matched_pose_bin > 0 ? "+" : ""}${d.matched_pose_bin}°` : "";
     headline = `ACCEPT (${d.cosine_score.toFixed(4)}${poseTxt})`;
+    if (d.reenroll_required) {
+      boxCls = "WARN";  // access granted, but templates are older than 6 months
+      drawColor = "#f59e0b";
+    }
   } else if (d.verdict === "REJECT") {
     boxCls = "REJECT";
     drawColor = "#ef4444";
@@ -114,6 +118,14 @@ function renderResult(d) {
   verdictBox.className = `verdict-box ${boxCls}`;
   verdictTitle.textContent = headline;
   verdictSub.textContent = d.message + (d.logged ? " · Đã ghi access_logs" : " · Chế độ xem trực tiếp");
+  if (d.reenroll_token) {
+    const link = document.createElement("a");
+    link.href = `/enroll?reenroll=${encodeURIComponent(d.reenroll_token)}`;
+    link.className = "btn btn-primary btn-sm";
+    link.style.marginLeft = "8px";
+    link.textContent = "Cập nhật khuôn mặt";
+    verdictSub.appendChild(link);
+  }
   hudMsg.textContent = d.message;
 
   if (d.face_detected && d.bbox) {

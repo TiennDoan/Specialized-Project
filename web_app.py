@@ -34,9 +34,11 @@ from storage import (
     AccessLogEvent,
     EmbeddingInput,
     PostgresFaceRepository,
+    StoredEmbedding,
     UserInfo,
     load_storage_settings,
 )
+from storage.base_repo import FaceRepository
 from webcam_inference import (
     DET_MODEL_PATH,
     EMB_MODEL_PATH,
@@ -52,6 +54,8 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_TTL_S = 300.0
 SPOOF_GATE_REASON = "Nghi ngờ giả mạo, hãy dùng khuôn mặt thật"
 FACE_POSITION_REASON = "Hãy lại gần và đưa khuôn mặt vào giữa khung hình."
+REENROLL_MISMATCH_REASON = "Khuôn mặt không khớp với người đã xác thực"
+REENROLL_TOKEN_TTL_S = 300.0
 MIN_CAPTURE_GAP_S = 0.35
 
 
@@ -63,6 +67,12 @@ class EnrollSession:
     created_at: float = field(default_factory=time.monotonic)
     last_capture_at: float = 0.0
     bins: dict[int, EmbeddingInput] = field(default_factory=dict)
+    # Periodic re-enrollment: old templates each new frame must match (anti identity swap).
+    reenroll_templates: list[StoredEmbedding] | None = None
+
+
+class ReenrollStartRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=64)
 
 
 class EnrollStartRequest(BaseModel):
@@ -106,6 +116,7 @@ def create_app(
         "ai_lock": threading.Lock(),
         "session_lock": threading.Lock(),
         "sessions": {},
+        "reenroll_tokens": {},  # token -> (user_id, monotonic expiry); single use
     }
 
     @asynccontextmanager
@@ -153,6 +164,8 @@ def create_app(
         ]
         for sid in expired:
             state["sessions"].pop(sid, None)
+        for tok in [t for t, (_, exp) in state["reenroll_tokens"].items() if exp < now]:
+            state["reenroll_tokens"].pop(tok, None)
 
     # --------------------------------------------------------------------------
     # HTML Pages (Separated Flows)
@@ -245,6 +258,36 @@ def create_app(
             "overwrite": req.overwrite,
         }
 
+    @app.post("/api/reenroll/start")
+    def api_reenroll_start(req: ReenrollStartRequest):
+        now = time.monotonic()
+        with state["session_lock"]:
+            entry = state["reenroll_tokens"].pop(req.token, None)
+        if entry is None or entry[1] < now:
+            raise HTTPException(status_code=403, detail="Mã cập nhật khuôn mặt không hợp lệ hoặc đã hết hạn.")
+        uid = entry[0]
+        pg: PostgresFaceRepository = state["repo"]
+        status, templates = pg.get_user_embeddings(uid, MODEL_VERSION)
+        if status != "OK":
+            raise HTTPException(status_code=409, detail=f"Không thể cập nhật khuôn mặt cho '{uid}'.")
+        sid = uuid.uuid4().hex
+        sess = EnrollSession(
+            session_id=sid,
+            # Only user_id is used on commit (update_user_embeddings keeps the stored profile).
+            user_info=UserInfo(user_id=uid, full_name=uid, consent_signed=True),
+            overwrite=True,
+            reenroll_templates=templates,
+        )
+        with state["session_lock"]:
+            _cleanup_expired_sessions()
+            state["sessions"][sid] = sess
+        return {
+            "session_id": sid,
+            "user_id": uid,
+            "target_bins": list(TARGET_YAW_BINS),
+            "tolerance_deg": YAW_BIN_TOLERANCE_DEG,
+        }
+
     @app.post("/api/enroll/frame")
     async def api_enroll_frame(
         session_id: str = Form(...),
@@ -302,6 +345,13 @@ def create_app(
             )
 
         gate_reason = enrollment_gate(len(bboxes), det_score, size_px, sharpness)
+        if gate_reason is None and sess.reenroll_templates is not None:
+            cfg = state["repo"].get_model_config(MODEL_VERSION)
+            score, _, _ = FaceRepository.score_probe(
+                emb, sess.reenroll_templates, aggregation_mode=cfg.aggregation_mode
+            )
+            if score < cfg.threshold_tau:
+                gate_reason = REENROLL_MISMATCH_REASON
         just_captured_bin: int | None = None
         completed = False
         created_ids: list[str] = []
@@ -337,13 +387,22 @@ def create_app(
             if ready_to_commit:
                 pg: PostgresFaceRepository = state["repo"]
                 try:
-                    created_ids = pg.enroll_user(
-                        sess.user_info,
-                        ordered,
-                        model_version=MODEL_VERSION,
-                        admin_id="web_enroll_portal",
-                        overwrite=sess.overwrite,
-                    )
+                    if sess.reenroll_templates is not None:
+                        created_ids = pg.update_user_embeddings(
+                            sess.user_info.user_id,
+                            ordered,
+                            MODEL_VERSION,
+                            admin_id="web_reenroll",
+                            reason="periodic_reenroll",
+                        )
+                    else:
+                        created_ids = pg.enroll_user(
+                            sess.user_info,
+                            ordered,
+                            model_version=MODEL_VERSION,
+                            admin_id="web_enroll_portal",
+                            overwrite=sess.overwrite,
+                        )
                     completed = True
                 except Exception as exc:  # noqa: BLE001
                     raise HTTPException(status_code=500, detail=f"Lưu PostgreSQL thất bại: {exc}") from exc
@@ -594,12 +653,22 @@ def create_app(
             "USER_NOT_FOUND": f"Mã người dùng '{uid}' chưa đăng ký khuôn mặt",
             "USER_INACTIVE": f"Tài khoản '{uid}' đã bị tạm khóa hoặc thu hồi quyền",
         }
+        reenroll_token = None
+        message = msg_map.get(res.verdict, res.verdict)
+        if res.reenroll_required:
+            reenroll_token = uuid.uuid4().hex
+            with state["session_lock"]:
+                _cleanup_expired_sessions()
+                state["reenroll_tokens"][reenroll_token] = (uid, time.monotonic() + REENROLL_TOKEN_TTL_S)
+            message += ". Khuôn mặt đã đăng ký quá 6 tháng, nên cập nhật lại 3 góc."
         total_ms = t_det_ms + t_liv_ms + t_emb_ms + res.latency_db_ms + res.latency_match_ms
         return {
             "face_detected": True,
             "claimed_user_id": uid,
             "verdict": res.verdict,
-            "message": msg_map.get(res.verdict, res.verdict),
+            "message": message,
+            "reenroll_required": res.reenroll_required,
+            "reenroll_token": reenroll_token,
             "cosine_score": round(res.cosine_score, 4) if res.cosine_score is not None else None,
             "threshold_used": round(res.threshold_used, 4),
             "matched_pose_bin": res.matched_pose_bin,
