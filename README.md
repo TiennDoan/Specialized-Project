@@ -21,7 +21,7 @@ Hệ thống xác minh khuôn mặt **1:1 (FR-02)** theo thời gian thực ch�
 ├── docs/                       # Toàn bộ tài liệu hướng dẫn, phân tích & tài liệu cũ (docs/legacy/)
 ├── report/                     # Báo cáo LaTeX CO4029 (HCMUT) kèm report/image/
 │
-├── models/                     # [gitignored] det_500m.onnx, w600k_mbf.onnx
+├── models/                     # [gitignored] det_500m.onnx, w600k_mbf.onnx, MiniFASNet.onnx
 ├── benchmark_dataset/          # [gitignored] pairs (1).txt, multipie.zip
 ├── benchmark_result/           # Kết quả benchmark CSV (LFW, PostgreSQL 1:1)
 ├── exports/                    # [gitignored] File nén bàn giao (DACN_FaceID.zip, report_overleaf.zip)

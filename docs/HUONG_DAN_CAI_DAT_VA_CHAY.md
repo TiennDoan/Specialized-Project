@@ -14,6 +14,7 @@ Hệ thống xác minh khuôn mặt **1:1** (`SCRFD-500M` + `MobileFaceNet`) lư
 - **2 tệp mô hình AI** đặt sẵn trong thư mục `models/`:
   - `models/det_500m.onnx` (SCRFD-500M)
   - `models/w600k_mbf.onnx` (MobileFaceNet `w600k_mbf`)
+  - `models/MiniFASNet.onnx` (chống giả mạo MiniFASNetV2-SE của Facenox, xem `docs/CHONG_GIA_MAO_MINIFASNET.md`)
 
 ---
 
@@ -148,7 +149,7 @@ Mở trình duyệt **Chrome** hoặc **Edge** và truy cập (nhớ bấm **All
 2. **Xác thực 1:1 (`/verify`):**
    - Nhập `Mã người dùng (Claimed ID)` và `Mã cửa (door_id)`.
    - Bấm **Xác thực ngay (Ghi log)** để đối chiếu 1 lượt và ghi kết quả vào bảng `access_logs` trong PostgreSQL, hoặc bấm **Bật quét liên tục (Live)** để xem điểm trực tiếp mà không làm đầy log.
-   - Màn hình hiển thị kết quả (`ACCEPT` / `REJECT` / `USER_NOT_FOUND` / `USER_INACTIVE` / `FTA`), 3 thanh điểm Cosine của 3 góc (`-15°`, `0°`, `+15°`, lấy `max`), độ trễ chi tiết (`Detect + Embed + DB/AES`) và danh sách nhật ký mới nhất.
+   - Màn hình hiển thị kết quả (`ACCEPT` / `REJECT` / `SPOOF` / `USER_NOT_FOUND` / `USER_INACTIVE` / `FTA`), 3 thanh điểm Cosine của 3 góc (`-15°`, `0°`, `+15°`, lấy `max`), độ trễ chi tiết (`Detect + Embed + DB/AES`) và danh sách nhật ký mới nhất.
 
 ---
 
