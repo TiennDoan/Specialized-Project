@@ -119,6 +119,8 @@ function renderResult(d) {
   verdictTitle.textContent = headline;
   verdictSub.textContent = d.message + (d.logged ? " · Đã ghi access_logs" : " · Chế độ xem trực tiếp");
   if (d.reenroll_token) {
+    // Stop live mode so the link is not re-rendered every frame (a click would be lost).
+    if (liveMode) stopLive();
     const link = document.createElement("a");
     link.href = `/enroll?reenroll=${encodeURIComponent(d.reenroll_token)}`;
     link.className = "btn btn-primary btn-sm";

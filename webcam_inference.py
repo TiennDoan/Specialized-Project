@@ -460,6 +460,8 @@ def main():
 
     enroll_user_info: UserInfo | None = None
     enroll_overwrite: bool = False
+    # Periodic re-enrollment (same rules as web /api/reenroll/start): keep profile, match old templates.
+    reenroll_templates: list[StoredEmbedding] | None = None
     enroll_bins: dict[int, EmbeddingInput] = {}
     last_capture: float = 0.0
 
@@ -529,6 +531,12 @@ def main():
                 elif enroll_user_info is not None:
                     color = (255, 165, 0)
                     reason = enrollment_gate(len(bboxes), det_score, size_px, sharpness)
+                    if reason is None and reenroll_templates is not None:
+                        old_score, _, _ = FaceRepository.score_probe(
+                            emb, reenroll_templates, aggregation_mode=aggregation_mode
+                        )
+                        if old_score < threshold:
+                            reason = "face does not match the verified user"
                     progress = format_pose_progress(enroll_bins)
                     if reason:
                         status = f"ENROLL [{enroll_user_info.user_id}] {progress}: {reason}"
@@ -558,7 +566,16 @@ def main():
                     if len(enroll_bins) >= len(TARGET_YAW_BINS):
                         ordered = [enroll_bins[b] for b in TARGET_YAW_BINS]
                         try:
-                            if repo is not None:
+                            if repo is not None and reenroll_templates is not None:
+                                ids = repo.update_user_embeddings(
+                                    enroll_user_info.user_id,
+                                    ordered,
+                                    MODEL_VERSION,
+                                    admin_id="webcam_reenroll",
+                                    reason="periodic_reenroll",
+                                )
+                                print(f"Re-enrolled '{enroll_user_info.user_id}' ({len(ids)} templates, profile kept).")
+                            elif repo is not None:
                                 ids = repo.enroll_user(
                                     enroll_user_info,
                                     ordered,
@@ -591,6 +608,7 @@ def main():
                         except Exception as exc:  # noqa: BLE001
                             print(f"[error] Enrollment failed (rolled back): {exc}")
                         enroll_user_info = None
+                        reenroll_templates = None
                         enroll_bins = {}
                 elif claimed_id is None:
                     status, color = "Press [V] and enter your ID", (0, 255, 255)
@@ -637,6 +655,7 @@ def main():
             elif key == ord("x") and enroll_user_info is not None:
                 print(f"Cancelled enrollment for '{enroll_user_info.user_id}'.")
                 enroll_user_info = None
+                reenroll_templates = None
                 enroll_bins = {}
             elif key == ord("e") and enroll_user_info is None:
                 uid = ask("Enter Student/Staff ID to enroll")
@@ -644,8 +663,17 @@ def main():
                     continue
                 exists = False
                 if repo is not None:
-                    st, _ = repo.get_user_embeddings(uid, MODEL_VERSION)
+                    st, existing = repo.get_user_embeddings(uid, MODEL_VERSION)
                     exists = st != "USER_NOT_FOUND"
+                    if st == "OK" and FaceRepository.templates_due_for_reenroll(existing):
+                        if ask(f"'{uid}' templates are older than 6 months. Re-capture 3 angles, "
+                               "keeping the profile? (y/n)", "y").lower() == "y":
+                            enroll_user_info = UserInfo(user_id=uid, full_name=uid, consent_signed=True)
+                            reenroll_templates = existing
+                            enroll_bins = {}
+                            last_capture = 0.0
+                            print(f"   Re-capture 3 pose angles {TARGET_YAW_BINS} deg. Press [X] to cancel.")
+                            continue
                 else:
                     exists = uid in json_db
                 overwrite = False

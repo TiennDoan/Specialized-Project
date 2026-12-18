@@ -177,7 +177,9 @@ Thay vì chỉ gộp 1 vector trung bình (centroid), hệ thống đã nâng c�
 - **Mã cập nhật (`reenroll_token`):** chỉ được cấp sau khi xác thực thành công, dùng **một lần**, hết hạn sau **300 giây**, gắn với đúng `user_id` đó. Nút dẫn tới `/enroll?reenroll=<token>`: form thông tin bị ẩn vì hồ sơ đã có; trang dùng lại toàn bộ cổng chất lượng và chống giả mạo của luồng đăng ký.
 - **Chống tráo người:** trong phiên cập nhật, mỗi khung chụp phải **khớp với mẫu cũ** (cosine ≥ τ). Nếu không khớp, khung bị bỏ và hiện thông báo "Khuôn mặt không khớp với người đã xác thực". Người khác không thể chen vào thay mặt sau khi chủ tài khoản đã xác thực.
 - **Ghi đè:** đủ 3 góc thì `update_user_embeddings(..., reason="periodic_reenroll")` thay 3 vector trong **một transaction**: khóa dòng user, xóa vector cũ, chèn vector mới. Hồ sơ (tên, vai trò, consent) giữ nguyên. Audit ghi `UPDATE_EMBEDDINGS` với `reason = periodic_reenroll`.
-- **Ứng dụng OpenCV:** khi khớp mà mẫu đã cũ, hiện chữ vàng `MATCH ... - re-enroll due: press E`. Phím E dùng luồng ghi đè sẵn có. Chế độ JSON không lưu thời điểm tạo nên không bao giờ nhắc.
+- **Ứng dụng OpenCV:** khi khớp mà mẫu đã cũ, hiện chữ vàng `MATCH ... - re-enroll due: press E`. Bấm E rồi nhập mã user: nếu mẫu đã quá 6 tháng, ứng dụng đề nghị chụp lại 3 góc **giữ nguyên hồ sơ**, áp dụng cùng quy tắc như web (mỗi khung phải khớp mẫu cũ, ghi đè bằng `update_user_embeddings`). Chế độ JSON không lưu thời điểm tạo nên không bao giờ nhắc.
+- **Tài khoản bị khóa giữa chừng:** nếu user bị thu hồi hoặc tạm khóa trong lúc đang chụp lại, bước lưu bị từ chối (HTTP 409) và vector cũ được giữ nguyên.
+- **Chế độ quét liên tục (Live):** khi có lời nhắc, trang `/verify` tự dừng quét để nút "Cập nhật khuôn mặt" không bị vẽ lại liên tục.
 
 **Hạn chế:** nếu mặt thay đổi nhiều đến mức không còn khớp mẫu cũ (REJECT), user không tự cập nhật được và phải nhờ quản trị ghi đè ở `/enroll` (ô "Ghi đè template mới").
 

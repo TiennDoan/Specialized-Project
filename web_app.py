@@ -388,13 +388,19 @@ def create_app(
                 pg: PostgresFaceRepository = state["repo"]
                 try:
                     if sess.reenroll_templates is not None:
-                        created_ids = pg.update_user_embeddings(
-                            sess.user_info.user_id,
-                            ordered,
-                            MODEL_VERSION,
-                            admin_id="web_reenroll",
-                            reason="periodic_reenroll",
-                        )
+                        try:
+                            created_ids = pg.update_user_embeddings(
+                                sess.user_info.user_id,
+                                ordered,
+                                MODEL_VERSION,
+                                admin_id="web_reenroll",
+                                reason="periodic_reenroll",
+                            )
+                        except (KeyError, ValueError) as exc:
+                            raise HTTPException(
+                                status_code=409,
+                                detail="Tài khoản không còn hoạt động, không thể cập nhật khuôn mặt.",
+                            ) from exc
                     else:
                         created_ids = pg.enroll_user(
                             sess.user_info,
@@ -404,6 +410,8 @@ def create_app(
                             overwrite=sess.overwrite,
                         )
                     completed = True
+                except HTTPException:
+                    raise
                 except Exception as exc:  # noqa: BLE001
                     raise HTTPException(status_code=500, detail=f"Lưu PostgreSQL thất bại: {exc}") from exc
 

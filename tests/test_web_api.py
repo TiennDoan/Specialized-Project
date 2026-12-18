@@ -372,3 +372,35 @@ def test_periodic_reenroll_reminder_and_replace(api_env):
     assert after["verdict"] == "ACCEPT" and after["reenroll_required"] is False
     # Profile kept: name unchanged
     assert any(u["user_id"] == uid and u["full_name"] == "Reenroll User" for u in client.get("/api/users").json()["users"])
+
+
+def test_reenroll_commit_rejected_if_user_revoked_mid_session(api_env):
+    client, stub, repo = api_env
+    rng = np.random.default_rng(919)
+    uid = f"__web_{uuid.uuid4().hex[:8]}"
+    jpg = _make_jpeg_bytes()
+    stub.next_faces, stub.next_live_score, stub.next_sharpness = True, 0.99, 140.0
+    old = {b: _rand_unit(rng) for b in (-15, 0, 15)}
+    repo.enroll_user(
+        UserInfo(user_id=uid, full_name="Revoke Mid", consent_signed=True),
+        [EmbeddingInput(vector=old[b], pose_bin=b) for b in (-15, 0, 15)],
+        model_version="scrfd500m_mbf_w600k_v1",
+    )
+    with repo.pool.connection() as conn:
+        with conn.transaction():
+            conn.execute("UPDATE face_embeddings SET created_at = NOW() - INTERVAL '181 days' WHERE user_id = %s", (uid,))
+    stub.next_emb, stub.next_yaw = old[0], 0.0
+    token = client.post(
+        "/api/verify/frame", data={"claimed_user_id": uid, "log_event": "false"},
+        files={"file": ("p.jpg", jpg, "image/jpeg")},
+    ).json()["reenroll_token"]
+    sid = client.post("/api/reenroll/start", json={"token": token}).json()["session_id"]
+    client.patch(f"/api/users/{uid}/status", json={"status": "revoked"})
+    last = None
+    for i, b in enumerate((-15, 0, 15)):
+        if i > 0:
+            time.sleep(0.37)
+        stub.next_emb, stub.next_yaw = old[b], float(b)
+        last = client.post("/api/enroll/frame", data={"session_id": sid}, files={"file": ("f.jpg", jpg, "image/jpeg")})
+    assert last.status_code == 409
+    assert last.json()["detail"] == "Tài khoản không còn hoạt động, không thể cập nhật khuôn mặt."

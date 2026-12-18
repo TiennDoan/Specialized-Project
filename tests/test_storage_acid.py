@@ -461,3 +461,22 @@ def test_pg_reenroll_reminder_after_max_age(pg_repo: PostgresFaceRepository):
     import json
 
     assert json.loads(detail)["reason"] == "periodic_reenroll"
+
+
+def test_pg_periodic_reenroll_rejects_inactive_user(pg_repo: PostgresFaceRepository):
+    rng = np.random.default_rng(707)
+    uid = _uid("revoked")
+    embs = _three_angle_embeddings(rng)
+    old_ids = pg_repo.enroll_user(
+        UserInfo(user_id=uid, full_name="Revoked User", consent_signed=True), embs, model_version=MODEL_VERSION
+    )
+    pg_repo.update_user_status(uid, "revoked", admin_id="admin_test")
+    with pytest.raises(ValueError):
+        pg_repo.update_user_embeddings(
+            uid, _three_angle_embeddings(rng), MODEL_VERSION, admin_id="web_reenroll", reason="periodic_reenroll"
+        )
+    with pg_repo.pool.connection() as conn:
+        ids = [r[0] for r in conn.execute(
+            "SELECT embedding_id FROM face_embeddings WHERE user_id = %s ORDER BY pose_bin", (uid,)
+        ).fetchall()]
+    assert ids == old_ids  # nothing replaced

@@ -357,7 +357,7 @@ class PostgresFaceRepository(FaceRepository):
             with conn.transaction():
                 row = conn.execute(
                     # Row lock serializes concurrent re-enrollments of the same user.
-                    "SELECT consent_signed FROM users WHERE user_id = %s FOR UPDATE",
+                    "SELECT consent_signed, status FROM users WHERE user_id = %s FOR UPDATE",
                     (user_id,),
                 ).fetchone()
                 if row is None:
@@ -366,6 +366,10 @@ class PostgresFaceRepository(FaceRepository):
                     raise ValueError(
                         f"Cannot update biometric templates for '{user_id}': consent_signed is False."
                     )
+                # Self-service refresh must not collect biometrics for a suspended/revoked account
+                # (status may change between /api/reenroll/start and this commit).
+                if reason == "periodic_reenroll" and row[1] != "active":
+                    raise ValueError(f"Cannot re-enroll '{user_id}': account status is '{row[1]}'.")
 
                 conn.execute(
                     """
