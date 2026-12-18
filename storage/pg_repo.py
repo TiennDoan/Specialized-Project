@@ -289,7 +289,8 @@ class PostgresFaceRepository(FaceRepository):
                 SELECT u.status, u.consent_signed,
                        e.embedding_id, e.embedding_type, e.pose_bin,
                        e.vector_format, e.is_encrypted, e.vector_data, e.encryption_nonce,
-                       e.yaw_deg, e.sharpness_score, e.det_score, e.face_size_px
+                       e.yaw_deg, e.sharpness_score, e.det_score, e.face_size_px,
+                       e.created_at
                 FROM users u
                 LEFT JOIN face_embeddings e
                   ON e.user_id = u.user_id
@@ -336,6 +337,7 @@ class PostgresFaceRepository(FaceRepository):
                     sharpness_score=float(row[10]) if row[10] is not None else None,
                     det_score=float(row[11]) if row[11] is not None else None,
                     face_size_px=int(row[12]) if row[12] is not None else None,
+                    created_at=row[13],
                 )
             )
         return "OK", templates
@@ -346,6 +348,7 @@ class PostgresFaceRepository(FaceRepository):
         new_embeddings: list[EmbeddingInput],
         model_version: str,
         admin_id: str = "system",
+        reason: str | None = None,
     ) -> list[str]:
         self._validate_embeddings(new_embeddings)
         cfg = self.get_model_config(model_version)
@@ -353,7 +356,8 @@ class PostgresFaceRepository(FaceRepository):
         with self.pool.connection() as conn:
             with conn.transaction():
                 row = conn.execute(
-                    "SELECT consent_signed FROM users WHERE user_id = %s",
+                    # Row lock serializes concurrent re-enrollments of the same user.
+                    "SELECT consent_signed FROM users WHERE user_id = %s FOR UPDATE",
                     (user_id,),
                 ).fetchone()
                 if row is None:
@@ -388,6 +392,7 @@ class PostgresFaceRepository(FaceRepository):
                         "pose_bins": [e.pose_bin for e in new_embeddings],
                         "vector_format": self._vector_format,
                         "is_encrypted": self._encrypt,
+                        "reason": reason,
                     }
                 )
                 conn.execute(

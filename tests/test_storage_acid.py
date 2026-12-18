@@ -411,3 +411,53 @@ def test_pg_delete_right_to_erasure(pg_repo: PostgresFaceRepository):
     assert emb_cnt == 0
     assert acc_cnt >= 1
     assert any(action == "DELETE_USER" for action, _ in aud_rows)
+
+
+def _age_templates(repo: PostgresFaceRepository, uid: str, days: int) -> None:
+    with repo.pool.connection() as conn:
+        with conn.transaction():
+            conn.execute(
+                "UPDATE face_embeddings SET created_at = NOW() - make_interval(days => %s) WHERE user_id = %s",
+                (days, uid),
+            )
+
+
+def test_pg_reenroll_reminder_after_max_age(pg_repo: PostgresFaceRepository):
+    from storage.config import TEMPLATE_MAX_AGE_DAYS
+
+    assert TEMPLATE_MAX_AGE_DAYS == 180
+    rng = np.random.default_rng(606)
+    uid = _uid("age")
+    embs = _three_angle_embeddings(rng)
+    pg_repo.enroll_user(
+        UserInfo(user_id=uid, full_name="Age User", consent_signed=True), embs, model_version=MODEL_VERSION
+    )
+
+    status, loaded = pg_repo.get_user_embeddings(uid, MODEL_VERSION)
+    assert status == "OK" and all(t.created_at is not None for t in loaded)
+
+    fresh = pg_repo.verify_1to1(uid, embs[1].vector, MODEL_VERSION, log_event=False)
+    assert fresh.verdict == "ACCEPT" and fresh.reenroll_required is False
+
+    _age_templates(pg_repo, uid, 179)
+    assert pg_repo.verify_1to1(uid, embs[1].vector, MODEL_VERSION, log_event=False).reenroll_required is False
+
+    _age_templates(pg_repo, uid, 181)
+    old = pg_repo.verify_1to1(uid, embs[1].vector, MODEL_VERSION, log_event=True)
+    assert old.verdict == "ACCEPT"  # reminder only, access is still granted
+    assert old.reenroll_required is True
+
+    impostor = pg_repo.verify_1to1(uid, _rand_unit(rng), MODEL_VERSION, log_event=False)
+    assert impostor.verdict == "REJECT" and impostor.reenroll_required is False
+
+    # Replacing the templates resets their age and clears the reminder
+    pg_repo.update_user_embeddings(uid, embs, MODEL_VERSION, admin_id="admin_test", reason="periodic_reenroll")
+    assert pg_repo.verify_1to1(uid, embs[1].vector, MODEL_VERSION, log_event=False).reenroll_required is False
+    with pg_repo.pool.connection() as conn:
+        detail = conn.execute(
+            "SELECT detail_json FROM admin_audit_logs WHERE target_user_id = %s AND action = 'UPDATE_EMBEDDINGS'",
+            (uid,),
+        ).fetchone()[0]
+    import json
+
+    assert json.loads(detail)["reason"] == "periodic_reenroll"

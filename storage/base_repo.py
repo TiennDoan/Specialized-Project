@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 
+from .config import TEMPLATE_MAX_AGE_DAYS
 from .models import (
     AccessLogEvent,
     EmbeddingInput,
@@ -56,6 +58,15 @@ class FaceRepository(ABC):
           - 'NO_TEMPLATE_FOR_MODEL': user exists & active, but no template for model_version
         """
 
+    @staticmethod
+    def templates_due_for_reenroll(templates: list[StoredEmbedding], now: datetime | None = None) -> bool:
+        """True if the oldest template is older than TEMPLATE_MAX_AGE_DAYS (unknown age -> False)."""
+        ages = [t.created_at for t in templates if t.created_at is not None]
+        if not ages:
+            return False
+        now = now or datetime.now(timezone.utc)
+        return now - min(ages) > timedelta(days=TEMPLATE_MAX_AGE_DAYS)
+
     @abstractmethod
     def update_user_embeddings(
         self,
@@ -63,6 +74,7 @@ class FaceRepository(ABC):
         new_embeddings: list[EmbeddingInput],
         model_version: str,
         admin_id: str = "system",
+        reason: str | None = None,
     ) -> list[str]:
         """Atomically replace a user's active embeddings for a given model_version."""
 
@@ -180,6 +192,7 @@ class FaceRepository(ABC):
         verdict = "ACCEPT" if score >= cfg.threshold_tau else "REJECT"
 
         result = VerificationResult(
+            reenroll_required=verdict == "ACCEPT" and self.templates_due_for_reenroll(templates),
             claimed_user_id=claimed_user_id,
             verdict=verdict,
             cosine_score=score,

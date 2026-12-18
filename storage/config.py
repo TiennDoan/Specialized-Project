@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 DEFAULT_MODEL_VERSION = "scrfd500m_mbf_w600k_v1"
 TARGET_YAW_BINS: tuple[int, int, int] = (-15, 0, 15)
 VALID_VECTOR_FORMATS = ("fp32", "fp16", "int8")
+# "6 months": after this, an ACCEPT carries a reminder to re-capture the 3 angles (access still granted).
+TEMPLATE_MAX_AGE_DAYS = 180
 
 
 @dataclass(frozen=True)

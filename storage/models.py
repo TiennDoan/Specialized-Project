@@ -54,6 +54,7 @@ class StoredEmbedding:
     sharpness_score: float | None = None
     det_score: float | None = None
     face_size_px: int | None = None
+    created_at: datetime | None = None  # None in JSON mode -> never due for re-enrollment
 
 
 @dataclass(frozen=True)
@@ -80,3 +81,4 @@ class VerificationResult:
     per_pose_scores: dict[int | None, float] = field(default_factory=dict)
     latency_db_ms: float = 0.0
     latency_match_ms: float = 0.0
+    reenroll_required: bool = False  # ACCEPT with templates older than TEMPLATE_MAX_AGE_DAYS
