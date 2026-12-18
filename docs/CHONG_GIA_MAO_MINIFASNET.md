@@ -22,9 +22,9 @@ Thuật ngữ:
 | Nguồn | Facenox `face-antispoof-onnx`, commit `2f8dd93` [2], giấy phép Apache-2.0 |
 | Đầu vào | `input`, dạng `[N, 3, 128, 128]`, float32, RGB, giá trị 0–1 |
 | Đầu ra | `output`, dạng `[N, 2]`, logit thô: chỉ số 0 = **thật**, chỉ số 1 = **giả** |
-| SHA-256 file đang dùng | `c7752c4c6315e7779fc6f3124e8d352e7583b0a55bcd1497a4162b0a54150c2c` |
+| SHA-256 file đang dùng | `af2381b88f38769222ed93379e12444e2a50814575de1c46170de570c55a42b6` (checkpoint **98.20**, `models/best/98.20/best_model.onnx`) |
 
-> **Lưu ý quan trọng:** file đang dùng (1.912.594 byte, git blob `810af58e…`) trùng với `models/best/97.80/best_model.onnx` trong Facenox commit `2f8dd93`, tức là **checkpoint cũ 97.80**, không phải bản lượng tử hóa. File nhóm đã đếm tham số ở mục B1 (SHA-256 `af2381b8…a42b6`) là checkpoint **98.20** (`models/best/98.20/best_model.onnx`). Vì vậy các số APCER/BPCER/ACER ở mục B2 (lấy từ `current_best/metrics.json`) **nhiều khả năng không mô tả file đang chạy**. Muốn dùng đúng các số đó thì thay file bằng bản 98.20; nếu giữ bản 97.80 thì không được trích dẫn số ở B2 cho hệ thống.
+> **Lưu ý:** bản 97.80 và 98.20 của Facenox có **cùng kích thước** (1.912.594 byte), rất dễ tải nhầm. Kiểm tra bằng `(Get-FileHash models\MiniFASNet.onnx -Algorithm SHA256).Hash`: bản đúng (98.20) phải ra `AF2381B8…`, còn `C7752C4C…` là bản 97.80. Độ trễ đo trên RTX 3050 Laptop với bản 98.20: trung bình **2,97 ms**, p99 **4,85 ms** mỗi khung.
 
 ## A2. Vị trí trong luồng xử lý
 
@@ -109,7 +109,7 @@ Ngày đối chiếu nguồn: 17/12/2026. Mã `[1]`...`[7]` trỏ tới danh sá
 | AENet | 11,22M (b) | 3,64 | [3]; GFLOPs trùng với [4], Table 7 |
 | CDCN | 2,25M | 48 | [7], Table 1 |
 
-**(a)** Nhóm tự đếm vì tài liệu của Facenox không thống nhất: `ARCHITECTURE.md` ghi khoảng 1,8M, còn `metrics.json` ghi 695.971. File `models/best/98.20/best_model.onnx` (SHA-256 `af2381b8…a42b6`) có 468.435 tham số. Số 0,104 là số phép nhân-cộng (GMAC) của các lớp Conv và MatMul với ảnh 128×128. Các nguồn khác có thể đếm FLOPs theo quy ước khác. Xem lưu ý ở mục A1: file đang dùng trong dự án có SHA-256 khác.
+**(a)** Nhóm tự đếm vì tài liệu của Facenox không thống nhất: `ARCHITECTURE.md` ghi khoảng 1,8M, còn `metrics.json` ghi 695.971. File `models/best/98.20/best_model.onnx` (SHA-256 `af2381b8…a42b6`) có 468.435 tham số. Số 0,104 là số phép nhân-cộng (GMAC) của các lớp Conv và MatMul với ảnh 128×128. Các nguồn khác có thể đếm FLOPs theo quy ước khác. Đây cũng chính là file đang dùng trong dự án (mục A1).
 
 **(b)** Table 7 của [4] ghi AENet có "42.70" triệu tham số. Table 5 của bài gốc [5] ghi 42.7 nhưng đơn vị là **MB**. 11,2 triệu tham số × 4 byte ≈ 42,7 MB, nên nhiều khả năng [4] ghi nhầm đơn vị. Đây là suy luận của nhóm.
 
