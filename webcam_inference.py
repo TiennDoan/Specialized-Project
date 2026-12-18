@@ -512,11 +512,15 @@ def main():
                 bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
                 size_px = face_size_px(bbox)
                 t1 = time.perf_counter()
+                is_live, live_score = pipe.check_liveness(frame, bbox)
                 emb, sharpness, yaw_deg = pipe.extract_embedding_with_quality(frame, kps)
                 t_emb = (time.perf_counter() - t1) * 1000.0
 
                 if emb is None:
                     status, color = "ALIGNMENT FAILED", (0, 165, 255)
+                elif not is_live:
+                    # Same gate as web_app.api_enroll_frame / api_verify_frame: no bin, no match.
+                    status, color = f"SPOOF (live={live_score:.2f})", (0, 0, 255)
                 elif enroll_user_info is not None:
                     color = (255, 165, 0)
                     reason = enrollment_gate(len(bboxes), det_score, size_px, sharpness)
