@@ -39,6 +39,7 @@ from storage import (
 from webcam_inference import (
     DET_MODEL_PATH,
     EMB_MODEL_PATH,
+    LIV_MODEL_PATH,
     MODEL_VERSION,
     FaceIDPipeline,
     enrollment_gate,
@@ -48,6 +49,7 @@ from webcam_inference import (
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_TTL_S = 300.0
+SPOOF_GATE_REASON = "Nghi ngờ giả mạo, hãy dùng khuôn mặt thật"
 MIN_CAPTURE_GAP_S = 0.35
 
 
@@ -128,7 +130,7 @@ def create_app(
                 else os.getenv("FACEID_ALLOW_CPU", "0").strip().lower() in ("1", "true", "yes")
             )
             state["pipeline"] = FaceIDPipeline(
-                DET_MODEL_PATH, EMB_MODEL_PATH, allow_cpu=use_cpu
+                DET_MODEL_PATH, EMB_MODEL_PATH, allow_cpu=use_cpu, liv_path=LIV_MODEL_PATH
             )
         try:
             yield
@@ -271,6 +273,14 @@ def create_app(
 
             bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
             size_px = face_size_px(bbox)
+            is_live, live_score = pipe.check_liveness(img, bbox)
+            if not is_live:
+                return _enroll_response(
+                    sess, img_w, img_h, face_detected=True, n_faces=len(bboxes),
+                    bbox=bbox, kps=kps, det_score=det_score, face_size_px=size_px,
+                    gate_reason=SPOOF_GATE_REASON, liveness_score=live_score,
+                    det_ms=t_det_ms, emb_ms=0.0,
+                )
             t1 = time.perf_counter()
             emb, sharpness, yaw_deg = pipe.extract_embedding_with_quality(img, kps)
             t_emb_ms = (time.perf_counter() - t1) * 1000.0
@@ -348,6 +358,7 @@ def create_app(
             embedding_ids=created_ids,
             det_ms=t_det_ms,
             emb_ms=t_emb_ms,
+            liveness_score=live_score,
         )
 
     @app.delete("/api/enroll/{session_id}")
@@ -438,6 +449,7 @@ def create_app(
                     "bbox": None,
                     "kps": None,
                     "yaw_deg": None,
+                    "liveness_score": None,
                     "latency_det_ms": round(t_det_ms, 2),
                     "latency_emb_ms": 0.0,
                     "latency_db_ms": 0.0,
@@ -448,6 +460,48 @@ def create_app(
 
             bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
             size_px = face_size_px(bbox)
+            t1 = time.perf_counter()
+            is_live, live_score = pipe.check_liveness(img, bbox)
+            t_liv_ms = (time.perf_counter() - t1) * 1000.0
+            if not is_live:
+                if log_event:
+                    pg.log_access(
+                        AccessLogEvent(
+                            door_id=active_door,
+                            claimed_user_id=uid,
+                            matched_emb_id=None,
+                            model_version=MODEL_VERSION,
+                            cosine_score=None,
+                            threshold_used=cfg.threshold_tau,
+                            verdict="SPOOF",
+                            latency_db_ms=0.0,
+                            latency_total_ms=t_det_ms + t_liv_ms,
+                        )
+                    )
+                return {
+                    "face_detected": True,
+                    "claimed_user_id": uid,
+                    "verdict": "SPOOF",
+                    "message": "Phát hiện khuôn mặt giả mạo (ảnh in / màn hình)",
+                    "cosine_score": None,
+                    "threshold_used": round(cfg.threshold_tau, 4),
+                    "matched_pose_bin": None,
+                    "matched_emb_id": None,
+                    "per_pose_scores": {},
+                    "img_w": img_w,
+                    "img_h": img_h,
+                    "bbox": [round(float(x), 1) for x in bbox],
+                    "kps": [[round(float(x), 1), round(float(y), 1)] for x, y in kps],
+                    "yaw_deg": None,
+                    "liveness_score": round(live_score, 4),
+                    "latency_det_ms": round(t_det_ms, 2),
+                    "latency_liv_ms": round(t_liv_ms, 2),
+                    "latency_emb_ms": 0.0,
+                    "latency_db_ms": 0.0,
+                    "latency_match_ms": 0.0,
+                    "latency_total_ms": round(t_det_ms + t_liv_ms, 2),
+                    "logged": log_event,
+                }
             t1 = time.perf_counter()
             emb, sharpness, yaw_deg = pipe.extract_embedding_with_quality(img, kps)
             t_emb_ms = (time.perf_counter() - t1) * 1000.0
@@ -468,11 +522,13 @@ def create_app(
                 "bbox": [round(float(x), 1) for x in bbox],
                 "kps": [[round(float(x), 1), round(float(y), 1)] for x, y in kps],
                 "yaw_deg": None,
+                "liveness_score": round(live_score, 4),
                 "latency_det_ms": round(t_det_ms, 2),
+                "latency_liv_ms": round(t_liv_ms, 2),
                 "latency_emb_ms": round(t_emb_ms, 2),
                 "latency_db_ms": 0.0,
                 "latency_match_ms": 0.0,
-                "latency_total_ms": round(t_det_ms + t_emb_ms, 2),
+                "latency_total_ms": round(t_det_ms + t_liv_ms + t_emb_ms, 2),
                 "logged": False,
             }
 
@@ -482,7 +538,7 @@ def create_app(
             model_version=MODEL_VERSION,
             door_id=active_door,
             log_event=log_event,
-            ai_latency_ms=t_det_ms + t_emb_ms,
+            ai_latency_ms=t_det_ms + t_liv_ms + t_emb_ms,
         )
 
         msg_map = {
@@ -491,7 +547,7 @@ def create_app(
             "USER_NOT_FOUND": f"Mã người dùng '{uid}' chưa đăng ký khuôn mặt",
             "USER_INACTIVE": f"Tài khoản '{uid}' đã bị tạm khóa hoặc thu hồi quyền",
         }
-        total_ms = t_det_ms + t_emb_ms + res.latency_db_ms + res.latency_match_ms
+        total_ms = t_det_ms + t_liv_ms + t_emb_ms + res.latency_db_ms + res.latency_match_ms
         return {
             "face_detected": True,
             "claimed_user_id": uid,
@@ -512,7 +568,9 @@ def create_app(
             "det_score": round(float(det_score), 4),
             "face_size_px": int(size_px),
             "sharpness": round(float(sharpness), 1),
+            "liveness_score": round(live_score, 4),
             "latency_det_ms": round(t_det_ms, 2),
+            "latency_liv_ms": round(t_liv_ms, 2),
             "latency_emb_ms": round(t_emb_ms, 2),
             "latency_db_ms": round(res.latency_db_ms, 2),
             "latency_match_ms": round(res.latency_match_ms, 3),
@@ -547,6 +605,7 @@ def _enroll_response(
     embedding_ids: list[str] | None = None,
     det_ms: float = 0.0,
     emb_ms: float = 0.0,
+    liveness_score: float | None = None,
 ) -> dict[str, Any]:
     captured = {
         str(b): {
@@ -572,6 +631,7 @@ def _enroll_response(
         "sharpness": round(float(sharpness), 1),
         "yaw_deg": round(float(yaw_deg), 1) if yaw_deg is not None else None,
         "gate_reason": gate_reason,
+        "liveness_score": round(liveness_score, 4) if liveness_score is not None else None,
         "captured_bins": captured,
         "missing_bins": missing,
         "just_captured_bin": just_captured_bin,

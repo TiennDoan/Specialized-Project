@@ -84,11 +84,16 @@ CREATE TABLE IF NOT EXISTS access_logs (
     cosine_score     REAL,
     threshold_used   REAL NOT NULL,
     verdict          VARCHAR(16) NOT NULL
-                     CHECK (verdict IN ('ACCEPT', 'REJECT', 'FTA', 'USER_NOT_FOUND', 'USER_INACTIVE')),
+                     CHECK (verdict IN ('ACCEPT', 'REJECT', 'FTA', 'SPOOF', 'USER_NOT_FOUND', 'USER_INACTIVE')),
     latency_db_ms    REAL,
     latency_total_ms REAL,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- No migrations: re-apply the verdict CHECK so existing databases accept SPOOF (anti-spoofing).
+ALTER TABLE access_logs DROP CONSTRAINT IF EXISTS access_logs_verdict_check;
+ALTER TABLE access_logs ADD CONSTRAINT access_logs_verdict_check
+    CHECK (verdict IN ('ACCEPT', 'REJECT', 'FTA', 'SPOOF', 'USER_NOT_FOUND', 'USER_INACTIVE'));
 
 CREATE INDEX IF NOT EXISTS idx_access_logs_time
     ON access_logs (created_at DESC);

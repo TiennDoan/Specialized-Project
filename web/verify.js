@@ -105,6 +105,10 @@ function renderResult(d) {
     boxCls = "REJECT";
     drawColor = "#ef4444";
     headline = `REJECT (${d.cosine_score.toFixed(4)})`;
+  } else if (d.verdict === "SPOOF") {
+    boxCls = "REJECT";
+    drawColor = "#ef4444";
+    headline = `SPOOF (live ${d.liveness_score.toFixed(2)})`;
   }
 
   verdictBox.className = `verdict-box ${boxCls}`;
@@ -227,7 +231,7 @@ async function loadLogs() {
     }
     logsBody.innerHTML = logs
       .map((l) => {
-        const cls = l.verdict === "ACCEPT" ? "green" : l.verdict === "REJECT" ? "red" : "amber";
+        const cls = l.verdict === "ACCEPT" ? "green" : l.verdict === "REJECT" || l.verdict === "SPOOF" ? "red" : "amber";
         const ts = l.created_at ? new Date(l.created_at).toLocaleString("vi-VN") : "--";
         return `
           <tr>

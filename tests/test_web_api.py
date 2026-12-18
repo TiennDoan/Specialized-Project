@@ -36,6 +36,8 @@ class _StubPipeline:
         self.next_emb: np.ndarray | None = None
         self.next_yaw: float = 0.0
         self.next_sharpness: float = 140.0
+        self.next_live_score: float = 0.99
+        self.emb_calls = 0
 
     def detect_faces(self, _img):
         if not self.next_faces:
@@ -48,7 +50,11 @@ class _StubPipeline:
         scores = np.array([0.95], dtype=np.float32)
         return bboxes, kpss, scores
 
+    def check_liveness(self, _img, _bbox):
+        return self.next_live_score >= 0.5, self.next_live_score
+
     def extract_embedding_with_quality(self, _img, _kps):
+        self.emb_calls += 1
         return self.next_emb, self.next_sharpness, self.next_yaw
 
 
@@ -200,3 +206,55 @@ def test_enroll_and_verify_full_lifecycle(api_env):
 
     logs = client.get("/api/logs?limit=20").json()["logs"]
     assert any(l["claimed_user_id"] == uid and l["verdict"] == "ACCEPT" for l in logs)
+
+
+def test_spoof_frame_rejected_in_verify_and_enroll(api_env):
+    client, stub, repo = api_env
+    rng = np.random.default_rng(31)
+    uid = f"__web_{uuid.uuid4().hex[:8]}"
+    jpg = _make_jpeg_bytes()
+    stub.next_faces = True
+    stub.next_emb = _rand_unit(rng)
+    stub.next_yaw = 0.0
+
+    # Enrollment: a spoofed frame fills no pose bin
+    sid = client.post(
+        "/api/enroll/start",
+        json={"user_id": uid, "full_name": "Spoof Test", "role": "student", "consent_signed": True},
+    ).json()["session_id"]
+    stub.next_live_score = 0.05
+    calls = stub.emb_calls
+    body = client.post(
+        "/api/enroll/frame", data={"session_id": sid}, files={"file": ("f.jpg", jpg, "image/jpeg")}
+    ).json()
+    assert body["just_captured_bin"] is None
+    assert body["gate_reason"] == "Nghi ngờ giả mạo, hãy dùng khuôn mặt thật"
+    assert body["liveness_score"] == pytest.approx(0.05)
+    assert stub.emb_calls == calls
+    client.delete(f"/api/enroll/{sid}")
+
+    # Verification: SPOOF verdict, no embedding computed, attempt logged
+    ver = client.post(
+        "/api/verify/frame",
+        data={"claimed_user_id": uid, "door_id": "DOOR-WEB-1", "log_event": "true"},
+        files={"file": ("p.jpg", jpg, "image/jpeg")},
+    )
+    assert ver.status_code == 200
+    v = ver.json()
+    assert v["verdict"] == "SPOOF"
+    assert v["message"] == "Phát hiện khuôn mặt giả mạo (ảnh in / màn hình)"
+    assert v["liveness_score"] == pytest.approx(0.05)
+    assert v["cosine_score"] is None and v["logged"] is True
+    assert stub.emb_calls == calls
+    logs = client.get("/api/logs?limit=20").json()["logs"]
+    assert any(l["claimed_user_id"] == uid and l["verdict"] == "SPOOF" for l in logs)
+
+    # A live face passes the gate and reports its score
+    stub.next_live_score = 0.97
+    live = client.post(
+        "/api/verify/frame",
+        data={"claimed_user_id": uid, "log_event": "false"},
+        files={"file": ("p.jpg", jpg, "image/jpeg")},
+    ).json()
+    assert live["verdict"] == "USER_NOT_FOUND"
+    assert live["liveness_score"] == pytest.approx(0.97)
