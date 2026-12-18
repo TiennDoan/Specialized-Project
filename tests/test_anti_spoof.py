@@ -49,3 +49,20 @@ def test_liveness_checker_runs_on_cpu():
     chk = LivenessChecker(MODEL, providers=["CPUExecutionProvider"])
     p = chk.score(_img(), np.array([100, 60, 200, 180], dtype=np.float32))
     assert 0.0 <= p <= 1.0
+
+
+_ALL_MODELS = all(os.path.exists(p) for p in (MODEL, "models/det_500m.onnx", "models/w600k_mbf.onnx"))
+
+
+@pytest.mark.skipif(not _ALL_MODELS, reason="ONNX models not present")
+def test_pipeline_check_liveness():
+    import webcam_inference as w
+
+    pipe = w.FaceIDPipeline(w.DET_MODEL_PATH, w.EMB_MODEL_PATH, allow_cpu=True, liv_path=w.LIV_MODEL_PATH)
+    is_real, p = pipe.check_liveness(_img(), np.array([100, 60, 200, 180], dtype=np.float32))
+    assert isinstance(is_real, bool) and 0.0 <= p <= 1.0
+    assert is_real == (p >= w.LIVENESS_THRESHOLD)
+
+    no_liv = w.FaceIDPipeline(w.DET_MODEL_PATH, w.EMB_MODEL_PATH, allow_cpu=True)
+    with pytest.raises(RuntimeError):
+        no_liv.check_liveness(_img(), np.array([100, 60, 200, 180], dtype=np.float32))

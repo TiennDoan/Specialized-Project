@@ -29,6 +29,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
+from anti_spoof import LIVENESS_THRESHOLD, LivenessChecker
 from face_quality import (
     TARGET_YAW_BINS,
     YAW_BIN_TOLERANCE_DEG,
@@ -51,6 +52,7 @@ from storage.base_repo import FaceRepository
 # ==============================================================================
 DET_MODEL_PATH = "models/det_500m.onnx"
 EMB_MODEL_PATH = "models/w600k_mbf.onnx"
+LIV_MODEL_PATH = "models/MiniFASNet.onnx"  # anti-spoofing, see anti_spoof.py
 MODEL_VERSION = "scrfd500m_mbf_w600k_v1"
 DB_FILE_PATH = "local_db/enrolled_faces.json"
 EVAL_CSV_PATH = "local_webcam_eval.csv"
@@ -87,7 +89,7 @@ CSV_HEADER = [
 # 1. DETECTION & RECOGNITION ENGINE
 # ==============================================================================
 class FaceIDPipeline:
-    def __init__(self, det_path, emb_path, allow_cpu=False):
+    def __init__(self, det_path, emb_path, allow_cpu=False, liv_path=None):
         if hasattr(ort, "preload_dlls"):
             try:
                 ort.preload_dlls()  # load pip-installed CUDA/cuDNN DLLs from the venv
@@ -105,13 +107,16 @@ class FaceIDPipeline:
         ]
         self.det_session = ort.InferenceSession(det_path, providers=providers)
         self.emb_session = ort.InferenceSession(emb_path, providers=providers)
+        # Optional so callers that only need embeddings (scripts/validate_lfw.py) skip it.
+        self.liveness = LivenessChecker(liv_path, providers) if liv_path else None
 
         det_prov = self.det_session.get_providers()
         emb_prov = self.emb_session.get_providers()
-        on_gpu = "CUDAExecutionProvider" in det_prov and "CUDAExecutionProvider" in emb_prov
+        liv_prov = self.liveness.session.get_providers() if self.liveness else ["CUDAExecutionProvider"]
+        on_gpu = all("CUDAExecutionProvider" in p for p in (det_prov, emb_prov, liv_prov))
         if not on_gpu and not allow_cpu:
             raise RuntimeError(
-                f"Failed to activate GPU! Active providers: Det={det_prov}, Emb={emb_prov}.\n"
+                f"Failed to activate GPU! Active providers: Det={det_prov}, Emb={emb_prov}, Liv={liv_prov}.\n"
                 "Check that 'onnxruntime-gpu[cuda,cudnn]' (CUDA 13) is installed in this "
                 "venv and that the CPU 'onnxruntime' package is NOT installed. "
                 "Use --allow-cpu only for debugging."
@@ -126,6 +131,15 @@ class FaceIDPipeline:
         for _ in range(3):
             self.det_session.run(None, {self.det_input_name: np.zeros((1, 3, 640, 640), np.float32)})
             self.emb_session.run(None, {self.emb_input_name: np.zeros((1, 3, 112, 112), np.float32)})
+            if self.liveness:
+                self.liveness.score(np.zeros((128, 128, 3), np.uint8), (0, 0, 128, 128))
+
+    def check_liveness(self, img, bbox):
+        """Return (is_real, p_real) for one detected face; spoof = printed photo / screen replay."""
+        if self.liveness is None:
+            raise RuntimeError("Liveness model not loaded (pass liv_path).")
+        p_real = self.liveness.score(img, bbox)
+        return p_real >= LIVENESS_THRESHOLD, p_real
 
     @staticmethod
     def _nms(dets, thresh):
@@ -424,7 +438,7 @@ def main():
 
     # 2. Initialize AI Pipeline
     print("Initializing SCRFD-500M + MobileFaceNet...")
-    pipe = FaceIDPipeline(DET_MODEL_PATH, EMB_MODEL_PATH, allow_cpu=args.allow_cpu)
+    pipe = FaceIDPipeline(DET_MODEL_PATH, EMB_MODEL_PATH, allow_cpu=args.allow_cpu, liv_path=LIV_MODEL_PATH)
     print(f"Ready on: {pipe.active_device}")
 
     cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
