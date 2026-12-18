@@ -15,6 +15,20 @@ LIVENESS_INPUT_SIZE = 128
 BBOX_EXPANSION = 1.5
 # shortcut: Facenox default (P(real) >= 0.5), not calibrated; measure APCER/BPCER on our webcam and tune.
 LIVENESS_THRESHOLD = 0.5
+# Facenox's detector only passes faces >= 60 px and >= 5 px from the image edge (src/detection/face.py);
+# smaller or cut-off faces are out of the model's training distribution and get false SPOOFs.
+LIVENESS_MIN_FACE_PX = 60
+LIVENESS_EDGE_MARGIN_PX = 5
+
+
+def liveness_input_ok(bbox, img_w: int, img_h: int) -> bool:
+    """True if the face is big enough and fully inside the frame to be scored for liveness."""
+    x1, y1, x2, y2 = (float(v) for v in bbox[:4])
+    m = LIVENESS_EDGE_MARGIN_PX
+    return (
+        min(x2 - x1, y2 - y1) >= LIVENESS_MIN_FACE_PX
+        and x1 >= m and y1 >= m and x2 <= img_w - m and y2 <= img_h - m
+    )
 
 
 def crop_for_liveness(img_bgr: np.ndarray, bbox, scale: float = BBOX_EXPANSION) -> np.ndarray:

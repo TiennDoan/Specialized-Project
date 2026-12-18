@@ -37,12 +37,14 @@ class _StubPipeline:
         self.next_yaw: float = 0.0
         self.next_sharpness: float = 140.0
         self.next_live_score: float = 0.99
+        self.next_bbox = [60.0, 40.0, 220.0, 200.0]
         self.emb_calls = 0
+        self.live_calls = 0
 
     def detect_faces(self, _img):
         if not self.next_faces:
             return np.empty((0, 4)), np.empty((0, 5, 2)), np.empty((0,))
-        bboxes = np.array([[60.0, 40.0, 220.0, 200.0]], dtype=np.float32)
+        bboxes = np.array([self.next_bbox], dtype=np.float32)
         kpss = np.array(
             [[[100, 90], [180, 90], [140, 130], [110, 165], [170, 165]]],
             dtype=np.float32,
@@ -51,6 +53,7 @@ class _StubPipeline:
         return bboxes, kpss, scores
 
     def check_liveness(self, _img, _bbox):
+        self.live_calls += 1
         return self.next_live_score >= 0.5, self.next_live_score
 
     def extract_embedding_with_quality(self, _img, _kps):
@@ -258,3 +261,39 @@ def test_spoof_frame_rejected_in_verify_and_enroll(api_env):
     ).json()
     assert live["verdict"] == "USER_NOT_FOUND"
     assert live["liveness_score"] == pytest.approx(0.97)
+
+
+def test_face_at_edge_is_not_scored_for_liveness(api_env):
+    client, stub, _ = api_env
+    uid = f"__web_{uuid.uuid4().hex[:8]}"
+    jpg = _make_jpeg_bytes()  # 320x240
+    stub.next_faces = True
+    stub.next_live_score = 0.99
+    stub.next_bbox = [0.0, 40.0, 160.0, 200.0]  # touching the left edge
+    try:
+        live_calls, emb_calls = stub.live_calls, stub.emb_calls
+        v = client.post(
+            "/api/verify/frame",
+            data={"claimed_user_id": uid, "log_event": "true"},
+            files={"file": ("p.jpg", jpg, "image/jpeg")},
+        ).json()
+        assert v["verdict"] == "FTA"
+        assert v["message"] == "Hãy lại gần và đưa khuôn mặt vào giữa khung hình."
+        assert v["liveness_score"] is None and v["logged"] is True
+        assert (stub.live_calls, stub.emb_calls) == (live_calls, emb_calls)
+        logs = client.get("/api/logs?limit=20").json()["logs"]
+        assert any(l["claimed_user_id"] == uid and l["verdict"] == "FTA" for l in logs)
+
+        sid = client.post(
+            "/api/enroll/start",
+            json={"user_id": uid, "full_name": "Edge Test", "role": "student", "consent_signed": True},
+        ).json()["session_id"]
+        body = client.post(
+            "/api/enroll/frame", data={"session_id": sid}, files={"file": ("f.jpg", jpg, "image/jpeg")}
+        ).json()
+        assert body["just_captured_bin"] is None
+        assert body["gate_reason"] == "Hãy lại gần và đưa khuôn mặt vào giữa khung hình."
+        assert stub.live_calls == live_calls
+        client.delete(f"/api/enroll/{sid}")
+    finally:
+        stub.next_bbox = [60.0, 40.0, 220.0, 200.0]

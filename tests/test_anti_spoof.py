@@ -4,7 +4,13 @@ import os
 import numpy as np
 import pytest
 
-from anti_spoof import LIVENESS_INPUT_SIZE, LivenessChecker, crop_for_liveness, real_probability
+from anti_spoof import (
+    LIVENESS_INPUT_SIZE,
+    LivenessChecker,
+    crop_for_liveness,
+    liveness_input_ok,
+    real_probability,
+)
 
 MODEL = "models/MiniFASNet.onnx"
 
@@ -66,3 +72,12 @@ def test_pipeline_check_liveness():
     no_liv = w.FaceIDPipeline(w.DET_MODEL_PATH, w.EMB_MODEL_PATH, allow_cpu=True)
     with pytest.raises(RuntimeError):
         no_liv.check_liveness(_img(), np.array([100, 60, 200, 180], dtype=np.float32))
+
+
+def test_liveness_input_ok_matches_facenox_detector_limits():
+    # Facenox only scores faces >= 60 px and >= 5 px from every image edge.
+    assert liveness_input_ok(np.array([100, 60, 200, 180]), 320, 240)
+    assert not liveness_input_ok(np.array([100, 60, 150, 110]), 320, 240)  # 50 px: too small
+    assert not liveness_input_ok(np.array([2, 60, 120, 180]), 320, 240)    # touches left edge
+    assert not liveness_input_ok(np.array([200, 60, 318, 180]), 320, 240)  # touches right edge
+    assert not liveness_input_ok(np.array([100, 120, 220, 238]), 320, 240) # touches bottom edge

@@ -28,6 +28,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from anti_spoof import liveness_input_ok
 from face_quality import TARGET_YAW_BINS, YAW_BIN_TOLERANCE_DEG, match_yaw_bin
 from storage import (
     AccessLogEvent,
@@ -50,6 +51,7 @@ from webcam_inference import (
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SESSION_TTL_S = 300.0
 SPOOF_GATE_REASON = "Nghi ngờ giả mạo, hãy dùng khuôn mặt thật"
+FACE_POSITION_REASON = "Hãy lại gần và đưa khuôn mặt vào giữa khung hình."
 MIN_CAPTURE_GAP_S = 0.35
 
 
@@ -273,6 +275,12 @@ def create_app(
 
             bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
             size_px = face_size_px(bbox)
+            if not liveness_input_ok(bbox, img_w, img_h):
+                return _enroll_response(
+                    sess, img_w, img_h, face_detected=True, n_faces=len(bboxes),
+                    bbox=bbox, kps=kps, det_score=det_score, face_size_px=size_px,
+                    gate_reason=FACE_POSITION_REASON, det_ms=t_det_ms, emb_ms=0.0,
+                )
             is_live, live_score = pipe.check_liveness(img, bbox)
             if not is_live:
                 return _enroll_response(
@@ -460,6 +468,45 @@ def create_app(
 
             bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
             size_px = face_size_px(bbox)
+            if not liveness_input_ok(bbox, img_w, img_h):
+                if log_event:
+                    pg.log_access(
+                        AccessLogEvent(
+                            door_id=active_door,
+                            claimed_user_id=uid,
+                            matched_emb_id=None,
+                            model_version=MODEL_VERSION,
+                            cosine_score=None,
+                            threshold_used=cfg.threshold_tau,
+                            verdict="FTA",
+                            latency_db_ms=0.0,
+                            latency_total_ms=t_det_ms,
+                        )
+                    )
+                return {
+                    "face_detected": True,
+                    "claimed_user_id": uid,
+                    "verdict": "FTA",
+                    "message": FACE_POSITION_REASON,
+                    "cosine_score": None,
+                    "threshold_used": round(cfg.threshold_tau, 4),
+                    "matched_pose_bin": None,
+                    "matched_emb_id": None,
+                    "per_pose_scores": {},
+                    "img_w": img_w,
+                    "img_h": img_h,
+                    "bbox": [round(float(x), 1) for x in bbox],
+                    "kps": [[round(float(x), 1), round(float(y), 1)] for x, y in kps],
+                    "yaw_deg": None,
+                    "liveness_score": None,
+                    "latency_det_ms": round(t_det_ms, 2),
+                    "latency_liv_ms": 0.0,
+                    "latency_emb_ms": 0.0,
+                    "latency_db_ms": 0.0,
+                    "latency_match_ms": 0.0,
+                    "latency_total_ms": round(t_det_ms, 2),
+                    "logged": log_event,
+                }
             t1 = time.perf_counter()
             is_live, live_score = pipe.check_liveness(img, bbox)
             t_liv_ms = (time.perf_counter() - t1) * 1000.0

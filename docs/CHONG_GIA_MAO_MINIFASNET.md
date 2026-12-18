@@ -24,7 +24,7 @@ Thuật ngữ:
 | Đầu ra | `output`, dạng `[N, 2]`, logit thô: chỉ số 0 = **thật**, chỉ số 1 = **giả** |
 | SHA-256 file đang dùng | `c7752c4c6315e7779fc6f3124e8d352e7583b0a55bcd1497a4162b0a54150c2c` |
 
-> **Lưu ý:** SHA-256 này **khác** SHA-256 của file mà nhóm đã đếm tham số ở mục B1 (`af2381b8…a42b6`). Có thể đây là một bản xuất khác trong repo Facenox (ví dụ bản lượng tử hóa). Trước khi báo cáo số tham số, cần đếm lại trên đúng file `models/MiniFASNet.onnx`.
+> **Lưu ý quan trọng:** file đang dùng (1.912.594 byte, git blob `810af58e…`) trùng với `models/best/97.80/best_model.onnx` trong Facenox commit `2f8dd93`, tức là **checkpoint cũ 97.80**, không phải bản lượng tử hóa. File nhóm đã đếm tham số ở mục B1 (SHA-256 `af2381b8…a42b6`) là checkpoint **98.20** (`models/best/98.20/best_model.onnx`). Vì vậy các số APCER/BPCER/ACER ở mục B2 (lấy từ `current_best/metrics.json`) **nhiều khả năng không mô tả file đang chạy**. Muốn dùng đúng các số đó thì thay file bằng bản 98.20; nếu giữ bản 97.80 thì không được trích dẫn số ở B2 cho hệ thống.
 
 ## A2. Vị trí trong luồng xử lý
 
@@ -48,6 +48,8 @@ Cài trong `anti_spoof.py`, hàm `crop_for_liveness`. Làm đúng theo `src/infe
 
 Nếu bbox nằm hoàn toàn ngoài ảnh, hàm báo lỗi `ValueError`.
 
+**Điều kiện vị trí trước khi chấm điểm** (`liveness_input_ok`): giống bộ phát hiện của Facenox (`src/detection/face.py`), chỉ chấm mặt có cạnh ngắn **≥ 60 px** và cách mọi mép ảnh **≥ 5 px**. Mặt quá nhỏ hoặc bị cắt ở mép nằm ngoài phân bố dữ liệu huấn luyện và dễ bị nhận nhầm là giả. Khi không đạt, hệ thống trả `FTA` với thông báo "Hãy lại gần và đưa khuôn mặt vào giữa khung hình." thay vì `SPOOF`, để không ghi nhầm người thật thành tấn công.
+
 ## A4. Ngưỡng quyết định
 
 - Điểm `liveness_score` = xác suất softmax của lớp "thật" = `1 / (1 + e^(logit_giả − logit_thật))`.
@@ -60,7 +62,7 @@ Nếu bbox nằm hoàn toàn ngoài ảnh, hàm báo lỗi `ValueError`.
 |---|---|
 | `/api/verify/frame` | Trả `verdict = "SPOOF"`, thông báo "Phát hiện khuôn mặt giả mạo (ảnh in / màn hình)". Không tính embedding, không so khớp. Nếu `log_event = true` thì ghi một dòng `SPOOF` vào `access_logs` |
 | `/api/enroll/frame` | `gate_reason` = "Nghi ngờ giả mạo, hãy dùng khuôn mặt thật", không lấp góc nào |
-| Ứng dụng OpenCV (`webcam_inference.py`) | Hiện chữ đỏ `SPOOF (live=…)`. Không lấy mẫu đăng ký, không so khớp |
+| Ứng dụng OpenCV (`webcam_inference.py`) | Hiện chữ đỏ `SPOOF (live=…)`. Không lấy mẫu đăng ký, không so khớp. Phím [L] ghi lần thử với trạng thái `SPOOF` vào `local_webcam_eval.csv` và `access_logs`, nên các lần người thật bị chặn nhầm vẫn được tính vào FRR |
 | Trang `/verify` | Hộp kết quả màu đỏ `SPOOF (live 0.xx)`; nhật ký hiện nhãn đỏ |
 
 Mọi phản hồi của `/api/verify/frame` có thêm hai trường: `liveness_score` (null khi không thấy mặt) và `latency_liv_ms` (thời gian chạy MiniFASNet).
@@ -175,7 +177,7 @@ Kết quả của CDCN ở mục B3 cũng cho thấy lỗi khi thử chéo tập
 - Tác giả khuyên dùng với mặt nhìn tương đối thẳng (±30°) và đủ sáng; thiếu sáng hoặc ngược sáng dễ sai [2]. Các góc đăng ký ±15° của hệ thống nằm trong giới hạn này.
 - Không được huấn luyện với mặt nạ silicone 3D [2].
 - Không bảo vệ được trước deepfake bơm qua camera ảo hoặc gửi thẳng vào API. Đây là nhận định của nhóm: model tìm dấu vết giấy và màn hình, mà cách tấn công này không tạo ra các dấu vết đó.
-- Chỉ kiểm tra **từng khung hình riêng lẻ**, không dùng chuyển động (chớp mắt, quay đầu) như một lớp bảo vệ thêm.
+- Chỉ kiểm tra **từng khung hình riêng lẻ**, không dùng chuyển động (chớp mắt, quay đầu) như một lớp bảo vệ thêm. Ở chế độ xem trực tiếp, kẻ tấn công có thể thử lại nhiều lần cho tới khi một khung lọt qua, nên tỉ lệ lọt thực tế cao hơn APCER của một khung.
 - **Giấy phép dữ liệu:** CelebA-Spoof chỉ cho nghiên cứu phi thương mại [5]. Facenox báo kết quả và hướng dẫn chuẩn bị dữ liệu theo định dạng của tập này. Đồ án học thuật phù hợp mục đích đó, nhưng cần xem lại nếu dùng thương mại.
 
 ### Câu nói với thầy
@@ -191,7 +193,7 @@ Kết quả của CDCN ở mục B3 cũng cho thấy lỗi khi thử chéo tập
 
 ### Mã nguồn (không phải bài báo, số liệu do tác giả tự công bố)
 - **[1]** Minivision AI. *Silent-Face-Anti-Spoofing*. [GitHub, commit `b6d5f04`](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing/tree/b6d5f04ad78778917853b25c778acef6d5626d15). Apache-2.0.
-- **[2]** Facenox. *face-antispoof-onnx*. [GitHub, commit `2f8dd93`](https://github.com/facenox/face-antispoof-onnx/tree/2f8dd93dd0fd9d120f08e83d9020719f67ffdb68). Apache-2.0. Đã đọc `README.md`, `demo.py`, `src/inference/preprocess.py`, `src/inference/inference.py`, `docs/ARCHITECTURE.md`, `docs/LIMITATIONS.md`, `docs/DATA_PREPARATION.md` và `assets/results/metrics/current_best/metrics.json`.
+- **[2]** Facenox. *face-antispoof-onnx*. [GitHub, commit `2f8dd93`](https://github.com/facenox/face-antispoof-onnx/tree/2f8dd93dd0fd9d120f08e83d9020719f67ffdb68). Apache-2.0. Đã đọc `README.md`, `demo.py`, `src/inference/preprocess.py`, `src/inference/inference.py`, `src/detection/face.py`, `docs/ARCHITECTURE.md`, `docs/LIMITATIONS.md`, `docs/DATA_PREPARATION.md` và `assets/results/metrics/current_best/metrics.json`.
 - **[3]** K. Prokofev. *light-weight-face-anti-spoofing*. [GitHub, commit `82a2c26`](https://github.com/kprokofi/light-weight-face-anti-spoofing/tree/82a2c26bacff5462c6f9320c34ae0363ccbed497). MIT.
 
 ### Phạm vi kiểm chứng

@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from anti_spoof import LIVENESS_THRESHOLD, LivenessChecker
+from anti_spoof import LIVENESS_THRESHOLD, LivenessChecker, liveness_input_ok
 from face_quality import (
     TARGET_YAW_BINS,
     YAW_BIN_TOLERANCE_DEG,
@@ -507,17 +507,22 @@ def main():
             matched_emb_id: str | None = None
             det_score, size_px, sharpness = 0.0, 0, 0.0
             yaw_deg: float | None = None
+            spoofed = False
 
             if len(bboxes) > 0:
                 bbox, kps, det_score = pick_largest(bboxes, kpss, scores)
                 size_px = face_size_px(bbox)
+                position_ok = liveness_input_ok(bbox, frame.shape[1], frame.shape[0])
                 t1 = time.perf_counter()
-                is_live, live_score = pipe.check_liveness(frame, bbox)
+                is_live, live_score = pipe.check_liveness(frame, bbox) if position_ok else (False, None)
                 emb, sharpness, yaw_deg = pipe.extract_embedding_with_quality(frame, kps)
                 t_emb = (time.perf_counter() - t1) * 1000.0
+                spoofed = position_ok and not is_live
 
                 if emb is None:
                     status, color = "ALIGNMENT FAILED", (0, 165, 255)
+                elif not position_ok:
+                    status, color = "MOVE CLOSER / CENTER YOUR FACE", (0, 165, 255)
                 elif not is_live:
                     # Same gate as web_app.api_enroll_frame / api_verify_frame: no bin, no match.
                     status, color = f"SPOOF (live={live_score:.2f})", (0, 0, 255)
@@ -695,7 +700,7 @@ def main():
                 else:
                     print(f"\nEnrolled users in JSON ({len(json_db)}): {sorted(json_db.keys())}")
             elif key == ord("l"):
-                if score is None:
+                if claimed_id is None or (score is None and not spoofed):
                     print("Nothing to log: need a detected face and an active enrolled claimed ID.")
                     continue
                 d = log_defaults
@@ -709,13 +714,16 @@ def main():
                     f"{d['trial']}_{claimed_id}_{d['lighting']}_{d['distance']}cm_{stamp.strftime('%H%M%S')}.jpg",
                 )
                 cv2.imwrite(snap, display)
-                verdict_csv = "MATCH" if score >= threshold else "REJECT"
-                verdict_db = "ACCEPT" if score >= threshold else "REJECT"
+                if spoofed:  # liveness rejections must reach the eval CSV, or FRR is understated
+                    verdict_csv = verdict_db = "SPOOF"
+                else:
+                    verdict_csv = "MATCH" if score >= threshold else "REJECT"
+                    verdict_db = "ACCEPT" if score >= threshold else "REJECT"
                 append_eval_log({
                     "Timestamp": stamp.strftime("%Y-%m-%d %H:%M:%S"),
                     "Condition": d["condition"], "Lighting": d["lighting"], "Distance_cm": d["distance"],
                     "Claimed_ID": claimed_id, "Trial_Type": d["trial"],
-                    "Cosine_Score": round(score, 4), "Threshold": threshold, "Status": verdict_csv,
+                    "Cosine_Score": round(score, 4) if score is not None else "", "Threshold": threshold, "Status": verdict_csv,
                     "Det_Score": round(det_score, 4), "Face_Size_px": size_px,
                     "Latency_det_ms": round(t_det, 2), "Latency_emb_ms": round(t_emb, 2),
                     "Latency_total_ms": round(t_det + t_emb, 2), "FPS": round(fps_ema, 2),
@@ -735,7 +743,7 @@ def main():
                             latency_total_ms=t_det + t_emb + last_db_ms,
                         )
                     )
-                print(f"Logged {d['trial']} | {claimed_id} | score {score:.4f} | {verdict_db}")
+                print(f"Logged {d['trial']} | {claimed_id} | score {score if score is None else round(score, 4)} | {verdict_db}")
             elif key == ord("r"):
                 if repo is not None:
                     print("Reset-all is disabled in PostgreSQL mode to protect data. Use [D] to hard-delete a user.")
